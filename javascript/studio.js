@@ -55,7 +55,7 @@ function update_studio_cards() {
     });
 
     const notes = JSON.parse(document.getElementById("studio_header")?.dataset.modelNotes || "{}");
-    document.querySelectorAll("#model_cards label").forEach((label) => {
+    document.querySelectorAll("#model_cards label, #engine label").forEach((label) => {
         const text = notes[label_name(label)] || "Your model";
         let note = label.querySelector("small");
         if (note?.textContent === text) return;
@@ -216,6 +216,13 @@ function studio_generate() {
 }
 
 // ---- a run ends, or the connection was lost ----
+function studio_ask_change(tries = 40) {
+    const box = studio_box("change_text");
+    if (!box?.offsetParent && tries > 0) return void setTimeout(() => studio_ask_change(tries - 1), 200);  // the server shows the box first
+    box?.scrollIntoView({block: "center"});
+    box?.focus({preventScroll: true});
+}
+
 let studio_was_running = false;
 
 onUiUpdate(() => {  // not onAfterUiUpdate: that waits for a quiet moment, and a fast run has none

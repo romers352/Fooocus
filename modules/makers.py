@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 import modules.config
 import modules.flags as flags
-from modules import layers
+from modules import layers, sentence_models
 from modules.studio import SIZE_PRESETS, LOOKS, MAX_JOBS, StudioError, _data_uri, look_styles
 
 # ---------- designs ----------
@@ -242,13 +242,18 @@ def test_axes() -> dict[str, tuple[str, dict]]:
     """What can be compared: name -> (worker input, {label: value})."""
     model_name = lambda name: os.path.splitext(os.path.basename(name))[0]
     return {
-        'Model': ('base_model', {model_name(x): x for x in modules.config.model_filenames}),
+        'Model': ('base_model', {x: x for x in sentence_models.NAMES} | {model_name(x): x for x in modules.config.model_filenames}),
         'Speed or quality': ('performance_selection', {x: x for x in flags.Performance.values()}),
         'Prompt strength': ('guidance_scale', {str(x): float(x) for x in (2, 3, 4, 5, 7, 10)}),
         'Sharpness': ('sharpness', {str(x): float(x) for x in (0, 2, 5, 10, 20)}),
         'Look': ('style_selections', {name: look_styles(name) for name in LOOKS}),
         'Sampler': ('sampler_name', {x: x for x in ('dpmpp_2m_sde_gpu', 'dpmpp_3m_sde_gpu', 'euler', 'euler_ancestral', 'dpmpp_2m', 'lcm') if x in flags.sampler_list}),
     }
+
+
+def needs_sdxl(across: str, down: str) -> bool:
+    """Everything except the look and the model itself is a setting that only SDXL has."""
+    return 'Model' not in (across, down) and not {across, down} <= {'Look', NOTHING}
 
 
 def test_runs(prompt: str | None, across: str, across_values: list[str], down: str, down_values: list[str]) -> tuple[list[tuple[str, dict]], list[str], list[str]]:

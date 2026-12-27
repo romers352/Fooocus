@@ -15,6 +15,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 import modules.flags as flags
+from modules import sentence_models
 from modules.studio import StudioError, load_image, thumbnail
 
 CHARACTER, PLACE, THING = 'Character', 'Place', 'Thing'
@@ -206,8 +207,11 @@ def _mentions(project: dict):
     return re.compile(r'(?<!\w)@(' + '|'.join(map(re.escape, names)) + r')(?!\w)', re.IGNORECASE) if names else None
 
 
-def expand(project: dict, prompt: str) -> tuple[str, list[dict]]:
-    """Replaces every @Name with its description. Returns the new prompt and who and what is in the picture."""
+def expand(project: dict, prompt: str, always: bool = True) -> tuple[str, list[dict]]:
+    """Replaces every @Name with its description. Returns the new prompt and who and what is in the picture.
+
+    `always` adds everyone who is marked to be in every picture.
+    """
     pattern, by_name, used = _mentions(project), {x['name'].lower(): x for x in project['cast']}, []
 
     def describe(match):
@@ -222,7 +226,7 @@ def expand(project: dict, prompt: str) -> tuple[str, list[dict]]:
     if unknown:
         raise StudioError(f'"{unknown.group(0)}" is not in the project "{project["name"]}". Add it under Projects, or remove the @.')
     for entry in project['cast']:
-        if entry['always'] and entry not in used:
+        if always and entry['always'] and entry not in used:
             used.append(entry)
             about = entry['about'] or entry['name']
             text = f'{about}, {text}'.rstrip(' ,') if entry['kind'] == CHARACTER else f'{text}, {about}'.lstrip(' ,')
@@ -240,6 +244,16 @@ def references(root: str, project: dict, used: list[dict]) -> list[list]:
         if reference:  # lighter for people: this one carries clothes and body, the face comes from the picture above
             stop, weight = {CHARACTER: (0.5, 0.4), PLACE: (0.5, 0.6), THING: (0.5, 0.55)}[entry['kind']]
             result.append([flags.cn_ip, load_image(reference), stop, weight * closeness])
+    return result
+
+
+def sentence_references(root: str, project: dict, used: list[dict]) -> list[tuple[str, np.ndarray]]:
+    """The same for models that read sentences: one picture each, with a sentence that says what it shows."""
+    result = []
+    for entry in used:
+        path = file_of(root, project, entry, 'reference') or file_of(root, project, entry)
+        if path:
+            result.append((sentence_models.reference_note(entry['kind'], entry['about'] or entry['name']), load_image(path)))
     return result
 
 

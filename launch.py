@@ -142,6 +142,10 @@ def download_models(default_model, previous_default_models, checkpoint_downloads
     return default_model, checkpoint_downloads
 
 
+if args.new_models:
+    from modules import sentence_engine
+    sentence_engine.prepare_in_background()  # at the same time as the SDXL model below
+
 config.default_base_model_name, config.checkpoint_downloads = download_models(
     config.default_base_model_name, config.previous_default_models, config.checkpoint_downloads,
     config.embeddings_downloads, config.lora_downloads, config.vae_downloads)

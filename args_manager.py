@@ -40,6 +40,10 @@ args_parser.parser.add_argument("--always-download-new-model", action='store_tru
 args_parser.parser.add_argument("--rebuild-hash-cache", help="Generates missing model and LoRA hashes.",
                                 type=int, nargs="?", metavar="CPU_NUM_THREADS", const=-1)
 
+args_parser.parser.add_argument("--new-models", action='store_true', default=False,
+                                help="Get Z-Image Turbo and FLUX.2 klein ready at the start and draw new images with Z-Image Turbo. "
+                                  "They need Google Colab, or a system Python with torch 2.5 or newer.")
+
 args_parser.parser.set_defaults(
     disable_cuda_malloc=True,
     in_browser=True,

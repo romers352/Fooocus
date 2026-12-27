@@ -151,6 +151,8 @@ class StudioQueue:
                         self.sources |= {x: batch.source for x in paths if isinstance(x, str)}
                     self._set(done=self.done + [(x, task.label) for x in paths], current=[])
                     finished = True
+                    if getattr(task, 'problem', None):
+                        self._set(problems=self.problems + [task.problem] * (task.problem not in self.problems))
         if batch.finish is not None and (any(paths for _, paths in results) or not batch.tasks):
             self._set(progress=(99, 'Putting everything together ...'))
             before = len(self.done) - sum(len(paths) for _, paths in results)

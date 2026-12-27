@@ -40,6 +40,23 @@ This fork has a new interface with five pages: Create, Projects, Make, Photo edi
 - Save the settings of an image as your own look
 - Keep adding work while images are being made, change the order or remove what waits
 
+**Models that understand sentences**
+
+Choose the model under the prompt. SDXL is still there with every look, tool and LoRA.
+
+| Model | Good at | One picture on free Colab | Download |
+| --- | --- | --- | --- |
+| Z-Image Turbo | New pictures from whole sentences, words on signs and posters | about 25 seconds | 12 GB |
+| FLUX.2 klein 4B | Changing a photo by telling it, putting pictures together, the characters and places of your projects | about 13 seconds | 4 GB more |
+| SDXL | Looks, LoRAs, your own models, upscaling, painting over parts, repairs, seamless patterns | about 30 seconds | as before |
+
+- "Change it with words": add a photo and write what should be different, like "make it evening" or "change the text on the sign to Open". There is also a line for it under every result.
+- "Combine pictures": up to four pictures in one, like "put the hat from image 2 on the person in image 1"
+- "Improve" writes a full description from a few words
+- What a model cannot do goes to the right one by itself. The graphics card has room for one of them at a time, so changing between them takes about a minute.
+- On Colab, leave `new_models` ticked. On your own computer they need a system Python with torch 2.5 or newer (only tested on Linux); start Fooocus with `--new-models`, or choose one on the page.
+- Both models are free to use, also for commercial work (Apache 2.0). They run in [ComfyUI](https://github.com/Comfy-Org/ComfyUI) (GPL-3.0), which is downloaded separately, runs as its own program and can only be reached from the same computer. Why it was built this way: [decision record](docs/adr/0001-second-engine-for-sentence-models.md).
+
 **Projects**
 
 - Save characters, places and things once, with a picture and a few words. Write `@Name` in a prompt and the picture follows them, so they stay alike from picture to picture. A slider sets how closely.
@@ -431,6 +448,7 @@ entry_with_update.py  [-h] [--listen [IP]] [--port PORT]
                       [--enable-auto-describe-image]
                       [--always-download-new-model]
                       [--rebuild-hash-cache [CPU_NUM_THREADS]]
+                      [--new-models]
 ```
 
 ## Inline Prompt Features

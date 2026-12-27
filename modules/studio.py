@@ -24,6 +24,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 import modules.config
 import modules.flags as flags
+from modules import sentence_models
 from modules.util import generate_temp_filename
 
 MAX_JOBS = 50
@@ -39,11 +40,14 @@ FIX = 'Fix face and hands'
 EXTEND = 'Extend the edges'
 BACKGROUND = 'New background'
 BLEND = 'Blend images'
-ACTIONS = [VARIATIONS, UPSCALE, FIX, EDIT, ERASE, EXTEND, BACKGROUND, REFERENCE, BLEND]
+CHANGE = 'Change it with words'
+TOGETHER = 'Combine pictures'
+ACTIONS = [CHANGE, VARIATIONS, UPSCALE, FIX, EDIT, ERASE, EXTEND, BACKGROUND, REFERENCE, BLEND]
 PAINT_ACTIONS = (EDIT, ERASE)
 
 # action -> {option label: value handed to the worker}; the first option is the default
 OPTIONS = {
+    CHANGE: {'Keep the rest the same': 'Keep everything else the same.', 'Change freely': '', TOGETHER: ''},
     VARIATIONS: {'Subtle': flags.subtle_variation, 'Strong': flags.strong_variation},
     UPSCALE: {'2x': flags.upscale_2, '1.5x': flags.upscale_15, '2x fast': flags.upscale_fast},
     REFERENCE: {'Look and content': flags.cn_ip, 'Outlines': flags.cn_canny, 'Depth and shape': flags.cn_cpds},
@@ -53,6 +57,7 @@ OPTIONS = {
 }
 
 HINTS = {
+    CHANGE: 'Write what should be different, in a whole sentence. FLUX changes the picture and keeps its shape.',
     VARIATIONS: 'Creates new versions of your image. A prompt is optional.',
     UPSCALE: 'Makes your image larger and sharper.',
     REFERENCE: 'Creates a new image guided by yours. Describe what you want in the prompt.',
@@ -63,6 +68,9 @@ HINTS = {
     BLEND: 'Mixes up to 4 images into a new one. Add the others under "Many images at once".',
     BACKGROUND: 'Keeps the subject and replaces what is behind it. Describe the new background in the prompt.',
 }
+
+# who does it while one of the models that read sentences is chosen, everything else is done by SDXL
+_DRAWN_BY = {CHANGE: '', VARIATIONS: ' Z-Image draws them.', REFERENCE: ' FLUX does this, outlines and depth are done by SDXL.', BLEND: ' FLUX does this.'}
 
 # closest size SDXL was trained on for each common use
 SIZE_PRESETS = {
@@ -178,6 +186,12 @@ def option_choices(action) -> list[str]:
     return list(OPTIONS.get(action, {}))
 
 
+def action_hint(action: str, base_model: str, option: str | None = None) -> str:
+    if action == CHANGE and option == TOGETHER:
+        return 'Your picture is image 1, the ones under "Many images at once" are image 2 to 4. For example: "Put the hat from image 2 on the person in image 1".'
+    return HINTS[action] + (_DRAWN_BY.get(action, ' SDXL does this.') if base_model in sentence_models.NAMES else '')
+
+
 def size_choices() -> list[str]:
     return [name for name, size in SIZE_PRESETS.items()
             if modules.config.add_ratio(size) in modules.config.available_aspect_ratios_labels]
@@ -232,6 +246,10 @@ def model_choices() -> list[tuple[str, str]]:
     names = [name for name, (preset, _) in MODEL_CARDS.items() if preset in modules.config.available_presets]
     known = {_preset(name).get('default_model') for name in names}
     return [(name, name) for name in names] + [(os.path.splitext(os.path.basename(x))[0], OWN_MODEL + x) for x in modules.config.model_filenames if x not in known]
+
+
+def card_model(name: str) -> str | None:
+    return _preset(name).get('default_model')
 
 
 def model_card(base_model: str, performance: str) -> str:
@@ -361,11 +379,37 @@ def action_overrides(action: str, option: str | None, image: np.ndarray, prompt:
     raise StudioError('Choose what to do with your image.')
 
 
-def blend_overrides(images: list[np.ndarray]) -> dict:
+def change_prompt(words: str | None, option: str | None) -> str:
+    """The sentence FLUX gets."""
+    words = ' '.join((words or '').split())
+    if not words:
+        raise StudioError('Write what should change first, for example "make the jacket red".')
+    keep = OPTIONS[CHANGE].get(option, OPTIONS[CHANGE]['Keep the rest the same'])
+    return sentence_models.sentences(words, keep)
+
+
+def change_overrides(images: list[np.ndarray]) -> dict:
+    """Changes the first picture, the others are there to take something from."""
+    height, width = images[0].shape[:2]
+    width, height = sentence_models.fitted(width, height)
+    return _picture_slots(images) | {'base_model': sentence_models.FLUX, 'overwrite_width': width, 'overwrite_height': height,
+                                     'style_selections': look_styles('Natural'), 'negative_prompt': ''}
+
+
+def _check_count(name: str, images: list):
     slots = modules.config.default_controlnet_image_count
     if not 2 <= len(images) <= slots:
-        raise StudioError(f'"Blend images" needs 2 to {slots} images. You added {len(images)}. '
+        raise StudioError(f'"{name}" needs 2 to {slots} images. You added {len(images)}. '
                           'Put the others under "Many images at once".')
+
+
+def blend_overrides(images: list[np.ndarray]) -> dict:
+    _check_count(BLEND, images)
+    return _picture_slots(images)
+
+
+def _picture_slots(images: list[np.ndarray]) -> dict:
+    slots = modules.config.default_controlnet_image_count
     stop, weight = flags.default_parameters[flags.cn_ip]
     result = {'input_image_checkbox': True, 'current_tab': 'ip',
               'mixing_image_prompt_and_vary_upscale': False, 'mixing_image_prompt_and_inpaint': False}
@@ -394,8 +438,13 @@ def build_jobs(args: list, index: dict[str, int], action: str | None, option: st
     looks = list(looks or [None])
 
     if images[0] is not None:
-        if action == BLEND:
+        together = action == BLEND or action == CHANGE and option == TOGETHER
+        if together:
             images = [([image] if image is not None else []) + batch]
+        if action == CHANGE:
+            looks = [None]  # it keeps the look of the picture
+            if together:
+                _check_count(TOGETHER, images[0])
         if action == ERASE:
             prompts, looks = [ERASE_PROMPT], [None]
         if action in PAINT_ACTIONS:
@@ -412,7 +461,8 @@ def build_jobs(args: list, index: dict[str, int], action: str | None, option: st
     for source, look, prompt in itertools.product(images, looks, prompts):
         values = {'prompt': prompt}
         if source is not None:
-            values |= blend_overrides(source) if action == BLEND else action_overrides(action, option, source, prompt)
+            values |= blend_overrides(source) if action == BLEND else change_overrides(source if together else [source]) if action == CHANGE \
+                else action_overrides(action, option, source, prompt)
         if look is not None:  # every look gets the same seed, so the pictures can be compared
             values |= {'style_selections': look_styles(look), 'image_number': 1}
         if mixed.get(prompt):
@@ -769,6 +819,9 @@ def describe_settings(settings: dict | None) -> str:
         if settings.get(key):
             # lists and sizes are saved as Python text, like "['Fooocus V2', 'Fooocus Sharp']" and "(1152, 896)"
             value = str(settings[key]).strip('[]()').replace("'", '')
+            look = look_name(value.split(', ')) if key == 'styles' and settings.get('base_model') in sentence_models.NAMES else None
+            if look:  # these models get the look as a sentence, the styles behind it are only for SDXL
+                label, value = 'Look', look
             lines.append(f'{label}: ' + (value.replace(', ', ' × ') if key == 'resolution' else value))
     return '\n'.join(lines)
 
@@ -795,6 +848,10 @@ def image_html(image: Image.Image) -> str:
     return f'<div class="preview"><img src="{html.escape(_data_uri(image))}" alt="Preview of the edited image"></div>'
 
 
+def problems_html(problems: list[str]) -> str:
+    return f'<div class="problems" role="alert">{"".join(f"<p>{html.escape(x)}</p>" for x in problems)}</div>'
+
+
 def note_html(text: str) -> str:
     """Short confirmation. gr.Info only works for events in Gradio's queue, which waits while images are being made."""
     return f'<p class="note" data-time="{time.time()}">{html.escape(text)}</p>'  # the time restarts the animation
@@ -802,7 +859,7 @@ def note_html(text: str) -> str:
 
 def header_html() -> str:
     from modules.translate import LANGUAGES
-    data = {'look-samples': {name: look_sample(name) for name in LOOKS}, 'model-notes': {name: note for name, (_, note) in MODEL_CARDS.items()},
+    data = {'look-samples': {name: look_sample(name) for name in LOOKS}, 'model-notes': {name: note for name, (_, note) in MODEL_CARDS.items()} | sentence_models.NOTES,
             'speech': {name: speech for name, (_, speech) in LANGUAGES.items()}}
     attributes = ' '.join(f'data-{name}="{html.escape(json.dumps(value))}"' for name, value in data.items())
     return (f'<div id="studio_header" {attributes}><span class="wordmark">F<b>ooo</b>cus</span><span>'
@@ -871,9 +928,13 @@ def improve_prompt(prompt: str, seed: int) -> str:
         raise StudioError('Type a short prompt first.')
 
     if 'modules.default_pipeline' in sys.modules:
-        expansion = getattr(sys.modules['modules.default_pipeline'], 'final_expansion', None)
+        pipeline = sys.modules['modules.default_pipeline']
+        expansion = getattr(pipeline, 'final_expansion', None)
         if expansion is None:
-            raise StudioError('The models are still loading. Try again in a moment.')
+            if not hasattr(pipeline, 'release'):  # that file defines it after the first models are loaded
+                raise StudioError('The models are still loading. Try again in a moment.')
+            from extras.expansion import FooocusExpansion  # it was let go to make room for the other engine
+            expansion = pipeline.final_expansion = FooocusExpansion()
     else:
         if _own_expansion is None:
             from extras.expansion import FooocusExpansion
