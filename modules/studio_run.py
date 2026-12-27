@@ -4,45 +4,61 @@ import os
 
 from PIL import Image
 
-from modules import layers, makers, photo_editor, projects, studio
+from modules import layers, makers, photo_editor, projects, sentence_models, studio
 
 # what the reference pictures of a project can be combined with
 REFERENCE_ACTIONS = (None, studio.VARIATIONS, studio.REFERENCE, studio.BLEND, studio.EDIT, studio.BACKGROUND)
+SENTENCE_REFERENCE_ACTIONS = (None, studio.REFERENCE, studio.BLEND, studio.CHANGE)
 
 
 def make_tasks(new_task, index: dict[str, int], jobs: list[list], labels: list, root: str, project: dict | None = None,
-               action: str | None = None, follow: bool = False, follow_project: bool = True, seamless: bool = False, before: list | None = None) -> list:
+               action: str | None = None, follow: bool = False, follow_project: bool = True, seamless: bool = False, before: list | None = None, keep_models: bool = False) -> list:
     """In a project, every @Name is written out and the reference pictures join in right before the task runs.
 
     `follow` lets each picture carry on from the one before, `follow_project` lets the first one carry on from the project.
     `before` names, for every job, a picture that already exists and comes right before it.
+    `keep_models` is for comparing them: Z-Image, which cannot look at pictures, then goes without.
     """
-    tasks = []
-    for job, label, earlier in zip(jobs, labels, before or [None] * len(jobs)):
-        used = []
+    follow = follow and action != studio.CHANGE  # the picture that changes is the start, not the one before it
+    steps = []  # what happens right before each task runs
+    for job, earlier in zip(jobs, before or [None] * len(jobs)):
+        used, sentences = [], job[index['base_model']] in sentence_models.NAMES
         if project is not None:
             raw = job[index['prompt']]
-            text, used = projects.expand(project, raw)
+            text, used = projects.expand(project, raw, always=action != studio.CHANGE)
             fields = ['prompt', 'inpaint_additional_prompt'] + [f'enhance_{tab}_prompt' for tab in range(3)]
             for field in (index[x] for x in fields if x in index):  # these can start with the prompt
                 if isinstance(job[field], str) and (job[field] == raw or raw and job[field].startswith(raw + ', ')):
                     job[field] = text + job[field][len(raw):]
+        pictures = action in (SENTENCE_REFERENCE_ACTIONS if sentences else REFERENCE_ACTIONS) and (used or follow) \
+            and not (keep_models and job[index['base_model']] == sentence_models.Z_IMAGE)
+        steps.append(functools.partial(_prepare, root, project and project['id'], [x['id'] for x in used], follow, follow_project, earlier, sentences) if pictures else None)
+    tasks = []
+    for job, label, step in zip(jobs, labels, steps):
+        # only FLUX can look at pictures, and changing the model in the middle would take a minute each time
+        if any(steps) and not keep_models and job[index['base_model']] == sentence_models.Z_IMAGE:
+            job[index['base_model']] = sentence_models.FLUX
         task = new_task(args=job)
-        task.label, task.seamless = label, seamless
-        if action in REFERENCE_ACTIONS and (used or follow):
-            task.prepare = functools.partial(_prepare, root, project and project['id'], [x['id'] for x in used], follow, follow_project, earlier)
+        task.label, task.seamless, task.change = label, seamless, action == studio.CHANGE
+        if step is not None:
+            task.prepare = step
         tasks.append(task)
     return tasks
 
 
-def _prepare(root: str, project_id: str | None, used: list[str], follow: bool, follow_project: bool, earlier: str | None, task, done: list[str]):
+def _prepare(root: str, project_id: str | None, used: list[str], follow: bool, follow_project: bool, earlier: str | None, sentences: bool, task, done: list[str]):
     project = projects.load(root, project_id) if project_id else None  # newest version, it may have changed while waiting
-    if project is not None:
-        projects.add_references(task, projects.references(root, project, [x for x in project['cast'] if x['id'] in used]))
-    if follow:
-        path = earlier or (done[-1] if done else project and follow_project and projects.last_picture(root, project))
+    cast = [x for x in project['cast'] if x['id'] in used] if project is not None else []
+    path = follow and (earlier or (done[-1] if done else project and follow_project and projects.last_picture(root, project)))
+    if sentences:
+        task.references = projects.sentence_references(root, project, cast)
         if path:
-            projects.add_references(task, projects.follow_reference(path))
+            task.references.append((sentence_models.reference_note('Before', ''), studio.load_image(path)))
+        return
+    if cast:
+        projects.add_references(task, projects.references(root, project, cast))
+    if path:
+        projects.add_references(task, projects.follow_reference(path))
 
 
 def finish_in_project(root: str, project: dict | None, finish=None):

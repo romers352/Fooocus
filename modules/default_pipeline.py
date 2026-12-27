@@ -1,5 +1,7 @@
+import args_manager
 import modules.core as core
 import os
+import sys
 import torch
 import modules.patch
 import modules.config
@@ -224,6 +226,8 @@ def prepare_text_encoder(async_call=True):
     if async_call:
         # TODO: make sure that this is always called in an async way so that users cannot feel it.
         pass
+    if final_clip is None:  # let go for the other engine, or never loaded: the next task loads it
+        return
     assert_model_integrity()
     ldm_patched.modules.model_management.load_models_gpu([final_clip.patcher, final_expansion.patcher])
     return
@@ -267,12 +271,33 @@ def refresh_everything(refiner_model_name, base_model_name, loras,
     return
 
 
-refresh_everything(
-    refiner_model_name=modules.config.default_refiner_model_name,
-    base_model_name=modules.config.default_base_model_name,
-    loras=get_enabled_loras(modules.config.default_loras),
-    vae_name=modules.config.default_vae,
-)
+if not args_manager.args.new_models:  # otherwise the first pictures come from the other engine, which needs the memory
+    refresh_everything(
+        refiner_model_name=modules.config.default_refiner_model_name,
+        base_model_name=modules.config.default_base_model_name,
+        loras=get_enabled_loras(modules.config.default_loras),
+        vae_name=modules.config.default_vae,
+    )
+
+
+def release():
+    """Forgets every loaded model, so the memory is free for the other engine. The next task loads what it needs again."""
+    global model_base, model_refiner, final_expansion, final_unet, final_clip, final_vae, final_refiner_unet, final_refiner_vae, loaded_ControlNets
+
+    ldm_patched.modules.model_management.unload_all_models()
+    model_base, model_refiner = core.StableDiffusionModel(), core.StableDiffusionModel()
+    final_expansion = final_unet = final_clip = final_vae = final_refiner_unet = final_refiner_vae = None
+    loaded_ControlNets = {}
+    # helpers that keep their own model
+    for name, empty in (('extras.ip_adapter', dict(clip_vision=None, ip_negative=None, ip_adapters={})), ('modules.upscaler', dict(model=None)),
+                        ('modules.inpaint_worker', dict(inpaint_head_model=None, current_task=None)), ('modules.sample_hijack', dict(current_refiner=None)),
+                        ('extras.vae_interpose', dict(vae_approx_model=None)), ('modules.studio', dict(_own_expansion=None))):
+        if name in sys.modules:
+            vars(sys.modules[name]).update(empty)
+    if 'extras.interrogate' in sys.modules:
+        sys.modules['extras.interrogate'].default_interrogator.__self__.blip_model = None
+    if 'extras.censor' in sys.modules:
+        vars(sys.modules['extras.censor'].default_censor.__self__).update(safety_checker_model=None, clip_image_processor=None)
 
 
 @torch.no_grad()

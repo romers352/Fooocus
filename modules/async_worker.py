@@ -23,6 +23,9 @@ class AsyncTask:
         self.label = None  # caption for the results, when one click makes several different pictures
         self.prepare = None  # called right before the task runs, with the pictures that were finished so far
         self.seamless = False  # make a picture that repeats without visible edges
+        self.change = False  # the first input picture is the one to change, see modules/sentence_models.py
+        self.references = []  # (what it shows, picture) for the models that read sentences
+        self.problem = None  # a message for the page
 
         self.performance_loras = []
 
@@ -182,8 +185,11 @@ def worker():
     import random
     import copy
     import cv2
+    from modules import sentence_engine
+    sentence_engine.end_left_over()  # before SDXL needs the graphics card
     import modules.default_pipeline as pipeline
     from modules.seamless import seamless
+    from modules import sentence_models, studio
     import modules.core as core
     import modules.flags as flags
     import modules.patch
@@ -1469,19 +1475,75 @@ def worker():
         stop_processing(async_task, processing_start_time)
         return
 
+    @torch.no_grad()
+    @torch.inference_mode()
+    def sentence_handler(async_task):
+        """For the models that read whole sentences. They run in their own engine, which takes turns with this one."""
+        async_task.processing, async_task.should_enhance = True, False  # repairs are done by SDXL
+        plan, count = sentence_models.Plan(async_task), async_task.image_number
+        stopped = lambda: async_task.last_stop is not False
+        preparing = lambda percentage, news: async_task.yields.append(['preview', (percentage, news, None)])
+        for i in range(count):
+            seed = (async_task.seed + (0 if async_task.disable_seed_increment else i)) % (constants.MAX_SEED + 1)
+            rng = random.Random(seed)
+            prompt = apply_arrays(apply_wildcards(async_task.prompt, rng, i, async_task.read_wildcards_in_order), i)
+            styles = async_task.style_selections
+            text = sentence_models.written(prompt, studio.look_name(styles), styles, plan.notes, async_task.negative_prompt, rng)
+            print(f'[New models] {plan.model}, {plan.width} x {plan.height}, seed {seed}: {text}')
+
+            def say(done, news, preview=None):
+                async_task.yields.append(['preview', (int(5 + 90 * (i + done) / count), news if count == 1 else f'{news}, image {i + 1}/{count}', preview)])
+
+            try:
+                image = sentence_engine.draw(plan, text, seed, say, stopped, preparing)
+            except sentence_engine.Stopped:
+                if async_task.last_stop != 'skip':
+                    break
+                async_task.last_stop = False
+                ldm_patched.modules.model_management.interrupt_current_processing(False)
+                continue
+            except sentence_engine.EngineError as e:
+                print(f'[New models] {e}')
+                async_task.problem = str(e)
+                break
+            if async_task.last_stop == 'skip':  # it came too late for this picture, and the next one is not meant
+                async_task.last_stop = False
+
+            if modules.config.default_black_out_nsfw or async_task.black_out_nsfw:
+                say(1, 'Checking for NSFW content ...')
+                sentence_engine.stop()  # the check needs the graphics card too
+                image, = default_censor([image])
+            details = [('Prompt', 'prompt', prompt), ('Styles', 'styles', str(styles)), ('Resolution', 'resolution', str((plan.width, plan.height))),
+                       ('Base Model', 'base_model', plan.model), ('Seed', 'seed', str(seed)), ('Version', 'version', 'Fooocus v' + fooocus_version.version)]
+            parser = None
+            if async_task.save_metadata_to_images:  # the other scheme is only for Stable Diffusion
+                parser = get_metadata_parser(flags.MetadataScheme.FOOOCUS)
+                parser.full_prompt, parser.full_negative_prompt, parser.steps = [text], [], -1
+                parser.base_model_name, parser.vae_name = plan.model, flags.default_vae
+            path = log(image, details, parser, async_task.output_format, {'positive': [text], 'negative': []})
+            yield_result(async_task, path, 0, False, False, do_not_show_finished_images=async_task.disable_intermediate_results)
+        async_task.processing = False
+
     while True:
         time.sleep(0.01)
         if len(async_tasks) > 0:
             task = async_tasks.pop(0)
 
             try:
-                handler(task)
+                reads_sentences = task.base_model_name in sentence_models.NAMES
+                if reads_sentences:
+                    sentence_handler(task)
+                else:
+                    sentence_engine.stop()
+                    handler(task)
                 if task.generate_image_grid:
                     build_image_wall(task)
                 task.yields.append(['finish', task.results])
-                pipeline.prepare_text_encoder(async_call=True)
+                if not reads_sentences:
+                    pipeline.prepare_text_encoder(async_call=True)
             except:
                 traceback.print_exc()
+                task.problem = 'Something went wrong while making this picture. The reason is in the log of the notebook.'
                 task.yields.append(['finish', task.results])
             finally:
                 if pid in modules.patch.patch_settings:

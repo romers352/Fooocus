@@ -25,6 +25,8 @@ import modules.layers as layers
 import modules.makers as makers
 import modules.model_links as model_links
 import modules.projects as projects
+import modules.sentence_engine as sentence_engine
+import modules.sentence_models as sentence_models
 import modules.translate as translate
 import args_manager
 import copy
@@ -41,6 +43,8 @@ from modules.studio_queue import Batch, StudioQueue
 
 OUTPUTS = modules.config.path_outputs
 KEEP_RESULTS = 1800  # seconds a finished run is still shown to a page that is opened again
+FIRST_MODEL = sentence_models.Z_IMAGE if args_manager.args.new_models else modules.config.default_base_model_name
+FIRST_IS_SDXL = FIRST_MODEL not in sentence_models.NAMES
 gpu_lock = threading.Lock()
 
 
@@ -59,13 +63,15 @@ runner = StudioQueue(submit=lambda task: worker.async_tasks.append(task), interr
                      sort=lambda images, task: images if args_manager.args.disable_enhance_output_sorting else sort_enhance_images(images, task))
 
 
-def when_free(function):
-    """For tools that use the same graphics memory as the images."""
+def when_free(function, second_engine=False):
+    """For tools that use the same graphics memory as the images. Only a tool of the second engine lets that engine keep it."""
     @functools.wraps(function)
     def wrapped(*args, **kwargs):
         with gpu_lock:
             if runner.active:
                 raise gr.Error('Wait until the current images are finished.')
+            if not second_engine:
+                sentence_engine.stop()
             return function(*args, **kwargs)
     return wrapped
 
@@ -182,16 +188,10 @@ with shared.gradio_root:
                                               info='When filled in, these run one after another instead of the prompt above')
 
             with gr.Column(elem_classes='section'):
-                look = gr.Radio(label='Look', choices=list(studio.LOOKS), value=studio.look_name(modules.config.default_styles),
-                                elem_id='look')
-                own_looks = gr.HTML(elem_id='own_looks')
-                with gr.Row(visible=False, elem_classes='tools') as look_tools:
-                    delete_look_button = gr.Button(value='Delete this look', size='sm', elem_id='delete_look')
-                look_pick, look_chosen = pages.command_box('look_pick'), gr.Textbox(visible=False)
-                with gr.Accordion(label='Compare looks side by side', open=False, elem_classes='quiet'):
-                    compare_looks = gr.CheckboxGroup(label='One image in each look, all with the same seed', choices=list(studio.LOOKS),
-                                                     elem_id='compare_looks', elem_classes='chips')
-                with gr.Accordion(label='Model', open=False, elem_classes='quiet', elem_id='model_section'):
+                model_choice = gr.Radio(label='Model', choices=[*sentence_models.NAMES, sentence_models.SDXL], value=sentence_models.SDXL if FIRST_IS_SDXL else FIRST_MODEL, elem_id='engine')
+                engine_info = gr.HTML(sentence_models.info_html(FIRST_MODEL, ''), visible=not FIRST_IS_SDXL, elem_id='engine_info')
+                last_sdxl = gr.Textbox(visible=False, value=modules.config.default_base_model_name)
+                with gr.Accordion(label='SDXL model', open=False, visible=FIRST_IS_SDXL, elem_classes='quiet', elem_id='model_section') as sdxl_section:
                     model_card = gr.Radio(label='What the pictures are made with', choices=studio.model_choices(), elem_id='model_cards',
                                           value=studio.model_card(modules.config.default_base_model_name, modules.config.default_performance),
                                           info='A model you have not used yet is downloaded first, about 6.5 GB')
@@ -204,18 +204,32 @@ with shared.gradio_root:
                         model_status = gr.HTML(elem_id='model_status')
 
             with gr.Column(elem_classes='section'):
+                look = gr.Radio(label='Look', choices=list(studio.LOOKS), value=studio.look_name(modules.config.default_styles),
+                                elem_id='look')
+                own_looks = gr.HTML(elem_id='own_looks')
+                with gr.Row(visible=False, elem_classes='tools') as look_tools:
+                    delete_look_button = gr.Button(value='Delete this look', size='sm', elem_id='delete_look')
+                look_pick, look_chosen = pages.command_box('look_pick'), gr.Textbox(visible=False)
+                with gr.Accordion(label='Compare looks side by side', open=False, elem_classes='quiet'):
+                    compare_looks = gr.CheckboxGroup(label='One image in each look, all with the same seed', choices=list(studio.LOOKS),
+                                                     elem_id='compare_looks', elem_classes='chips')
+
+            with gr.Column(elem_classes='section'):
                 studio_image = grh.Image(label='Start from an image (optional)', source='upload', type='numpy', height=200,
                                          elem_id='studio_image')
                 with gr.Column(visible=False, elem_id='studio_actions') as studio_actions:
                     image_action = gr.Radio(label='What should happen with it', choices=studio.ACTIONS,
                                             value=studio.VARIATIONS, elem_id='image_action')
+                    with gr.Column(visible=False, elem_id='change_box') as change_box:
+                        change_text = gr.Textbox(label='What should change?', placeholder='Make the jacket red', lines=2, elem_id='change_text')
+                        gr.HTML(sentence_models.ideas_html())
                     image_option = gr.Radio(label='How', choices=studio.option_choices(studio.VARIATIONS),
                                             value=studio.option_choices(studio.VARIATIONS)[0], elem_id='image_option', elem_classes='segments')
-                    image_hint = gr.Markdown(studio.HINTS[studio.VARIATIONS], elem_id='image_hint')
+                    image_hint = gr.Markdown(studio.action_hint(studio.VARIATIONS, FIRST_MODEL), elem_id='image_hint')
                     with gr.Row(elem_classes='tools'):
                         describe_quick_button = gr.Button(value='Describe as prompt', size='sm', elem_id='describe_quick_button')
                         cut_out_button = gr.Button(value='Remove background', size='sm', elem_id='cut_out_button')
-                with gr.Accordion(label='Many images at once', open=False, elem_classes='quiet'):
+                with gr.Accordion(label='Many images at once', open=False, elem_classes='quiet', elem_id='batch_section') as batch_section:
                     batch_files = gr.File(label='Runs the chosen action on every image', file_count='multiple',
                                           file_types=['image'], elem_id='batch_files')
                 with gr.Accordion(label='Draw a sketch', open=False, elem_classes='quiet', elem_id='sketch_section'):
@@ -230,13 +244,13 @@ with shared.gradio_root:
                                        info='Repeats without visible edges, for fabric, wallpaper or games')
                 performance_selection = gr.Radio(label='Speed or quality',
                                                  choices=flags.Performance.values(),
-                                                 value=modules.config.default_performance,
+                                                 value=modules.config.default_performance, visible=FIRST_IS_SDXL,
                                                  elem_id='performance', elem_classes=['performance_selection', 'segments'])
                 image_number = gr.Slider(label='Number of images', minimum=1, maximum=modules.config.default_max_image_number, step=1, value=modules.config.default_image_number)
 
             with gr.Row(elem_classes='advanced_check_row'):
                 input_image_checkbox = gr.Checkbox(label='All image tools', value=modules.config.default_image_prompt_checkbox, container=False, elem_classes='min_check')
-                enhance_checkbox = gr.Checkbox(label='Enhance', value=modules.config.default_enhance_checkbox, container=False, elem_classes='min_check')
+                enhance_checkbox = gr.Checkbox(label='Enhance', value=modules.config.default_enhance_checkbox, visible=FIRST_IS_SDXL, container=False, elem_classes='min_check')
                 advanced_checkbox = gr.Checkbox(label='Settings', value=modules.config.default_advanced_checkbox, container=False, elem_classes='min_check')
             with gr.Row(visible=modules.config.default_image_prompt_checkbox, elem_id='image_tools') as image_input_panel:
                 with gr.Tabs(selected=modules.config.default_selected_image_input_tab_id) as image_input_tabs:
@@ -682,7 +696,7 @@ with shared.gradio_root:
             with gr.Tab(label='Models'):
                 with gr.Group():
                     with gr.Row():
-                        base_model = gr.Dropdown(label='Base Model (SDXL only)', choices=modules.config.model_filenames, value=modules.config.default_base_model_name, show_label=True)
+                        base_model = gr.Dropdown(label='Base Model', choices=[*sentence_models.NAMES, *modules.config.model_filenames], value=FIRST_MODEL, show_label=True)
                         refiner_model = gr.Dropdown(label='Refiner (SDXL or SD 1.5)', choices=['None'] + modules.config.model_filenames, value=modules.config.default_refiner_model_name, show_label=True)
 
                     refiner_switch = gr.Slider(label='Refiner Switch At', minimum=0.1, maximum=1.0, step=0.0001,
@@ -898,7 +912,7 @@ with shared.gradio_root:
 
                 def refresh_files_clicked():
                     modules.config.update_files()
-                    results = [gr.update(choices=modules.config.model_filenames)]
+                    results = [gr.update(choices=[*sentence_models.NAMES, *modules.config.model_filenames])]
                     results += [gr.update(choices=['None'] + modules.config.model_filenames)]
                     results += [gr.update(choices=[flags.default_vae] + modules.config.vae_filenames)]
                     if not args_manager.args.disable_preset_selection:
@@ -940,6 +954,10 @@ with shared.gradio_root:
                                  elem_classes=['resizable_area', 'main_view', 'final_gallery', 'image_gallery'],
                                  elem_id='final_gallery')
             with gr.Column(elem_id='result_tools'):
+                with gr.Row(elem_id='change_bar'):
+                    quick_text = gr.Textbox(show_label=False, container=False, label='Change this picture with words', lines=1, max_lines=1, elem_id='quick_text',
+                                            placeholder='Change this picture: make it evening, remove the car, ...')
+                    quick_button = gr.Button(value='Change it', size='sm', elem_id='quick_change')
                 with gr.Row(elem_id='result_actions', elem_classes='tools'):
                     # text, id, action to choose, start right away
                     result_buttons = [(gr.Button(value=text, size='sm', elem_id=elem_id), action, start) for text, elem_id, action, start in [
@@ -1001,6 +1019,7 @@ with shared.gradio_root:
                         with gr.Row(elem_classes='tools'):
                             history_reuse_button = gr.Button(value='Reuse settings', size='sm', elem_id='history_reuse')
                             history_input_button = gr.Button(value='Use as input image', size='sm', elem_id='history_input')
+                            history_change_button = gr.Button(value='Change it with words', size='sm', elem_id='history_change')
                             history_editor_button = gr.Button(value='Photo editor', size='sm', elem_id='history_editor')
                             history_favourite_button = gr.Button(value='Favourite', size='sm', elem_id='history_favourite')
                             history_delete_button = gr.Button(value='Delete', size='sm', elem_id='history_delete')
@@ -1198,29 +1217,35 @@ with shared.gradio_root:
         def current_project(chosen):
             return projects.load(OUTPUTS, chosen) if chosen else None
 
-        def start_run(jobs, labels, title, project, source=None, finish=None, expand=True, **more):
-            """Puts the jobs in the queue. Returns the values for run_started and note."""
+        def start_run(jobs, labels, title, project, source=None, finish=None, expand=True, sdxl=None, **more):
+            """Puts the jobs in the queue. `sdxl` does what the newer models cannot do. Returns the values for run_started and note."""
+            for job in jobs:
+                job[studio_ctrl_index['base_model']] = sentence_models.model_for(lambda name: job[studio_ctrl_index[name]], sdxl, more.get('seamless'))
             tasks = studio_run.make_tasks(worker.AsyncTask, studio_ctrl_index, jobs, labels, OUTPUTS, project if expand else None, **more)
             last_step = finish and (lambda results: finish(tasks, results))
-            started = runner.add(Batch(title[:90], tasks, source, studio_run.finish_in_project(OUTPUTS, project, last_step)))
+            models = [task.base_model_name for task in tasks]  # changing the model takes a while, so each one does all its pictures in one go
+            in_line = sorted(tasks, key=lambda task: models.index(task.base_model_name))
+            started = runner.add(Batch(title[:90], in_line, source, studio_run.finish_in_project(OUTPUTS, project, last_step)))
             return str(runner.number), gr.update() if started else studio.note_html('Added to the queue')
 
         @pages.show_errors
         def generate(*args):
-            args, (chosen, follow, pattern, random_seed, action, option, image, files, queue_text, looks) = list(args[:len(ctrls)]), args[len(ctrls):]
+            args, (chosen, follow, pattern, random_seed, action, option, image, files, queue_text, looks, words, sdxl) = list(args[:len(ctrls)]), args[len(ctrls):]
             index, prompts = studio_ctrl_index, studio.parse_prompt_queue(queue_text)
             images, failed = studio.load_images([file.name for file in files or []])
             if failed:
                 gr.Warning(f'Could not read: {", ".join(failed)}')
+            has_image = image is not None or bool(images)
+            if has_image and action == studio.CHANGE:
+                prompts, pattern = [studio.change_prompt(words, option)], False
             project, raw = current_project(chosen), args[index['prompt']]
             if project is None and re.search(r'(?<!\w)@\w', ' '.join(prompts or [raw])):
                 gr.Warning('@Names only work inside a project. Choose one above the prompt.')
             args[index['image_seed']] = seed = refresh_seed(random_seed, args[index['image_seed']])
             jobs = studio.build_jobs(args, index, action, option, image, images, prompts, looks)
-            has_image = image is not None or bool(images)
             title = ': '.join(filter(None, [action if has_image else None, prompts[0] if prompts else raw])) or 'Without a prompt'
             result = start_run(jobs, [studio.job_label(job, index, prompts or [raw], looks) for job in jobs], title, project, image if not images else None,
-                           action=action if has_image else None, follow=follow and project is not None, seamless=pattern)
+                           action=action if has_image else None, follow=follow and project is not None, seamless=pattern, sdxl=sdxl)
             if project is not None:
                 projects.change(OUTPUTS, project['id'], lambda p: p.update(settings=studio.settings_from_args(args, index, raw)))
             return *result, seed
@@ -1254,11 +1279,10 @@ with shared.gradio_root:
                            gr.update(visible=bool(waiting), value=waiting)] + [gr.update()] * (len(run_outputs) - 8)
                     preview, shots = state.preview, state.shots
                 time.sleep(0.05)
-            for problem in state.problems:
-                gr.Warning(problem)
             shots = [(x, caption) for x, caption in state.shots if not isinstance(x, str) or os.path.exists(x)]
             paths = [x for x, _ in shots if isinstance(x, str)]
-            yield [gr.update(visible=False), gr.update(visible=False, value=None), gr.update(visible=False, value=None), gr.update(visible=True, value=shots),
+            # gr.Warning finds no page from inside a generator, so problems take the place of the progress bar until the next run
+            yield [gr.update(visible=bool(state.problems), value=studio.problems_html(state.problems)), gr.update(visible=False, value=None), gr.update(visible=False, value=None), gr.update(visible=True, value=shots),
                    gr.update(value='Generate'), gr.update(visible=False), gr.update(visible=False), gr.update(visible=False, value=''),
                    [] if args_manager.args.disable_image_log else paths, state.sources, 0, gr.update(visible=False), result_info(paths, 0),
                    gr.update(visible=bool(state.files), value=state.files or None)]
@@ -1271,11 +1295,16 @@ with shared.gradio_root:
             recent = runner.active or runner.done and time.time() - runner.finished_at < KEEP_RESULTS
             return f'{runner.number}:{time.time()}' if recent else gr.update()
 
-        generate_button.click(generate, inputs=ctrls + [project_id, on_create.follow, seamless, seed_random, image_action, image_option, studio_image, batch_files, prompt_queue, compare_looks],
+        generate_inputs = ctrls + [project_id, on_create.follow, seamless, seed_random, image_action, image_option, studio_image, batch_files, prompt_queue, compare_looks,
+                                   change_text, last_sdxl]
+        generate_button.click(generate, inputs=generate_inputs,
                               outputs=[run_started, note, image_seed], show_progress=False) \
             .then(None, _js='studio_taken', queue=False)  # without a function, a call to the server could itself be on its way and be dropped
+        show_state = dict(fn=lambda model: sentence_models.info_html(model, sentence_engine.state(model) if model in sentence_models.NAMES else ''),
+                          inputs=base_model, outputs=engine_info, queue=False, show_progress=False)
         run_started.change(watch, inputs=run_started, outputs=run_outputs, show_progress=False) \
             .then(**on_projects.refresh) \
+            .then(**show_state) \
             .then(fn=update_history_link, outputs=history_link, queue=False) \
             .then(fn=lambda: None, _js='studio_finished')
         queue_command.change(lambda command: runner.change(pages.said(command)), inputs=queue_command, queue=False, show_progress=False)
@@ -1300,7 +1329,7 @@ with shared.gradio_root:
             """A button that makes pictures from its own form, with the other settings of the Create page."""
             @pages.show_errors
             def wrapped(*values):
-                args, (chosen, random_seed, *form) = list(values[:len(ctrls)]), values[len(ctrls):]
+                args, (chosen, random_seed, sdxl, *form) = list(values[:len(ctrls)]), values[len(ctrls):]
                 project = current_project(chosen)
                 args[studio_ctrl_index['image_seed']] = refresh_seed(random_seed, args[studio_ctrl_index['image_seed']])
                 runs, title, options = function(project, *form)
@@ -1308,7 +1337,7 @@ with shared.gradio_root:
                 own = args[studio_ctrl_index['negative_prompt']]  # what you never want stays, a maker only adds to it
                 avoid = lambda changes: {'negative_prompt': ', '.join(filter(None, [own, changes['negative_prompt']]))} if 'negative_prompt' in changes else {}
                 jobs = [studio.with_values(args, studio_ctrl_index, plain | changes | avoid(changes)) for _, changes in runs]
-                return *start_run(jobs, [label for label, _ in runs], title, project, **options), to_create
+                return *start_run(jobs, [label for label, _ in runs], title, project, sdxl=sdxl, **options), to_create
             return wrapped
 
         def design_runs(project, name, subject, headline, line, extra, count):
@@ -1332,9 +1361,11 @@ with shared.gradio_root:
             finish = functools.partial(studio_run.finish_story, OUTPUTS, project, headline, text, story_look, layout, scenes, kept, drawn)
             return runs, f'Story: {headline or scenes[0][0]}', {'follow': follow, 'follow_project': False, 'before': studio_run.scene_before(scenes, kept, drawn), 'finish': finish}
 
-        def setting_runs(project, text, across, across_values, down, down_values):
+        def setting_runs(project, text, across, across_values, down, down_values, chosen, sdxl):
             runs, columns, rows = makers.test_runs(text, across, across_values, down, down_values)
-            return runs, f'Settings test: {text}', {'finish': functools.partial(studio_run.finish_test, columns, rows)}
+            if chosen in sentence_models.NAMES and makers.needs_sdxl(across, down):
+                runs = [(label, changes | {'base_model': sdxl}) for label, changes in runs]
+            return runs, f'Settings test: {text}', {'finish': functools.partial(studio_run.finish_test, columns, rows), 'keep_models': 'Model' in (across, down)}
 
         def member_runs(project, member_id, kind, name, about, image, always):
             if not (about or '').strip():
@@ -1356,10 +1387,10 @@ with shared.gradio_root:
             (on_make.product_go, product_runs, [on_make.product_image, on_make.product_cut, on_make.product_about, on_make.scenes, on_make.own_scenes,
                                                 on_make.product_shape, on_make.product_size, on_make.product_lower, on_make.product_count]),
             (on_make.story_go, story_runs, [on_make.story_title, on_make.story_text, on_make.story_layout, on_make.story_look, on_make.story_follow, on_make.story_again]),
-            (on_make.test_go, setting_runs, [on_make.test_prompt, on_make.across, on_make.across_values, on_make.down, on_make.down_values]),
+            (on_make.test_go, setting_runs, [on_make.test_prompt, on_make.across, on_make.across_values, on_make.down, on_make.down_values, base_model, last_sdxl]),
             (form.member_draw, member_runs, [form.member_id, form.kind, form.member_name, form.about, form.member_image, form.always])
         ):
-            button.click(maker(function), inputs=ctrls + [project_id, seed_random] + inputs, outputs=[run_started, note, workspace], show_progress=False) \
+            button.click(maker(function), inputs=ctrls + [project_id, seed_random, last_sdxl] + inputs, outputs=[run_started, note, workspace], show_progress=False) \
                 .success(**on_projects.refresh)
         make_tab.select(pages.first_view, inputs=[on_make.cards, on_make.template, on_make.title, on_make.line, on_make.extra], outputs=[on_make.cards, on_make.preview],
                         queue=False, show_progress=False)
@@ -1373,11 +1404,11 @@ with shared.gradio_root:
         def image_changed(image, action, files):
             return gr.update(visible=image is not None or bool(files)), *paint_area(action, image)
 
-        def action_changed(action, image, option):
+        def action_changed(action, image, option, model):
             choices = studio.option_choices(action)
             option = option if option in choices else next(iter(choices), None)
             return gr.update(choices=choices, value=option, visible=len(choices) > 0), \
-                studio.HINTS[action], *paint_area(action, image)
+                studio.action_hint(action, model, option), gr.update(visible=action == studio.CHANGE), *paint_area(action, image)
 
         def load_paint_area(action, image):
             return image if action in studio.PAINT_ACTIONS and image is not None else gr.update()
@@ -1386,8 +1417,8 @@ with shared.gradio_root:
             studio_image.change(image_changed, inputs=[studio_image, image_action, batch_files],
                                 outputs=[studio_actions, input_image_checkbox, image_input_tabs, current_tab],
                                 queue=False, show_progress=False),
-            image_action.change(action_changed, inputs=[image_action, studio_image, image_option],
-                                outputs=[image_option, image_hint, input_image_checkbox, image_input_tabs, current_tab],
+            image_action.change(action_changed, inputs=[image_action, studio_image, image_option, base_model],
+                                outputs=[image_option, image_hint, change_box, input_image_checkbox, image_input_tabs, current_tab],
                                 queue=False, show_progress=False)
         ]
         for event in image_events:
@@ -1429,8 +1460,21 @@ with shared.gradio_root:
         delete_prompt_button.click(show_errors(lambda text: gr.update(choices=studio.delete_prompt(OUTPUTS, text), value=None)),
                                    inputs=saved_prompts, outputs=saved_prompts, queue=False, show_progress=False)
 
+        def improve(text, seed, model, progress=gr.Progress()):
+            say = lambda percentage, news: progress(percentage / 100, desc=news)
+            if model in sentence_models.NAMES and (text or '').strip():
+                sentence_engine.prepare(model, say)  # can take minutes, and pictures must not wait for it
+            return improve_now(text, int(seed), model, say)
+
+        def improve_with(text, seed, model, say):
+            if model in sentence_models.NAMES:
+                return sentence_engine.write(text, seed, model, say)
+            sentence_engine.stop()
+            return studio.improve_prompt(text, seed)
+
+        improve_now = when_free(improve_with, second_engine=True)
         improve_button.click(refresh_seed, inputs=[seed_random, image_seed], outputs=image_seed, queue=False, show_progress=False) \
-            .then(show_errors(when_free(lambda text, seed: studio.improve_prompt(text, int(seed)))), inputs=[prompt, image_seed], outputs=prompt)
+            .then(show_errors(improve), inputs=[prompt, image_seed, base_model], outputs=prompt)
 
         def translate_clicked(text, chosen, progress=gr.Progress()):
             english = translate.to_english(text, chosen, progress)
@@ -1448,7 +1492,13 @@ with shared.gradio_root:
         def model_picked(card):
             if card.startswith(studio.OWN_MODEL):
                 return gr.update(), card.removeprefix(studio.OWN_MODEL)
-            return studio.MODEL_CARDS[card][0], gr.update()
+            file = studio.card_model(card)  # chosen here too: the preset does nothing when it is the one from before
+            return studio.MODEL_CARDS[card][0], file if file in modules.config.model_filenames else gr.update()
+
+        def model_changed(model, performance, action, option, last):
+            is_sdxl = model not in sentence_models.NAMES
+            return (sentence_models.SDXL if is_sdxl else model, model if is_sdxl else last, studio.model_card(model, performance) if is_sdxl else gr.update(),
+                    gr.update(visible=not is_sdxl), studio.action_hint(action, model, option), *[gr.update(visible=is_sdxl)] * 3)
 
         def earlier_choices():
             missing = [x['link'] for x in studio.read_library(OUTPUTS)['models'] if x['file'] not in modules.config.model_filenames + modules.config.lora_filenames]
@@ -1469,7 +1519,7 @@ with shared.gradio_root:
                     slots[free] = gr.update(choices=['None'] + modules.config.lora_filenames, value=name)
                     status += f' as LoRA {free + 1}, under Settings, Models'
             chosen = {'value': name} if found['kind'] == model_links.CHECKPOINT else {}
-            return [gr.update(choices=modules.config.model_filenames, **chosen), gr.update(choices=['None'] + modules.config.model_filenames),
+            return [gr.update(choices=[*sentence_models.NAMES, *modules.config.model_filenames], **chosen), gr.update(choices=['None'] + modules.config.model_filenames),
                     gr.update(choices=studio.model_choices()), earlier_choices(), f'<p class="quiet_text">{html.escape(status)}</p>', ''] + slots
 
         lora_models = lora_ctrls[1::3]
@@ -1477,8 +1527,15 @@ with shared.gradio_root:
             model_card.input(lambda card: model_picked(card)[1], inputs=model_card, outputs=base_model, queue=False, show_progress=False)
         else:
             model_card.input(model_picked, inputs=model_card, outputs=[preset_selection, base_model], queue=False, show_progress=False)
-        for control in (base_model, performance_selection):
-            control.change(studio.model_card, inputs=[base_model, performance_selection], outputs=model_card, queue=False, show_progress=False)
+        performance_selection.change(lambda model, performance: gr.update() if model in sentence_models.NAMES else studio.model_card(model, performance),
+                                     inputs=[base_model, performance_selection], outputs=model_card, queue=False, show_progress=False)
+        model_choice.input(lambda name, last: last if name == sentence_models.SDXL else name, inputs=[model_choice, last_sdxl], outputs=base_model, queue=False, show_progress=False)
+        image_option.change(lambda action, model, option: (studio.action_hint(action, model, option), gr.update(open=True) if option == studio.TOGETHER else gr.update()),
+                            inputs=[image_action, base_model, image_option], outputs=[image_hint, batch_section], queue=False, show_progress=False)
+        base_model.change(model_changed, inputs=[base_model, performance_selection, image_action, image_option, last_sdxl],
+                          outputs=[model_choice, last_sdxl, model_card, engine_info, image_hint, sdxl_section, performance_selection, enhance_checkbox], queue=False, show_progress=False) \
+            .then(**show_state)
+        shared.gradio_root.load(**show_state)
         model_link_button.click(show_errors(add_model), inputs=[model_link, model_key] + lora_models,
                                 outputs=[base_model, refiner_model, model_card, earlier_models, model_status, model_link] + lora_models)
         earlier_models.input(lambda link: link, inputs=earlier_models, outputs=model_link, queue=False, show_progress=False)
@@ -1511,7 +1568,13 @@ with shared.gradio_root:
 
         def use_result(action):
             return lambda results, selected: (studio.load_image(selected_result(results, selected)),
-                                              gr.update() if action is None else action)
+                                              gr.update() if action is None else action, None)  # None: "Many images at once" would run instead
+
+        def change_result(results, selected, words, *args):
+            """Like Generate, but for the picture above. The form on the left stays as it is."""
+            chosen, _, _, random_seed, *_, sdxl = args[len(ctrls):]
+            image = studio.load_image(selected_result(results, selected))
+            return *generate(*args[:len(ctrls)], chosen, False, False, random_seed, studio.CHANGE, None, image, None, '', [], words, sdxl), ''
 
         def show_comparison(results, selected, source):
             path = selected_result(results, selected)
@@ -1554,9 +1617,12 @@ with shared.gradio_root:
         gallery.select(image_selected, inputs=results_state, outputs=[selected_state, result_details], queue=False, show_progress=False)
         for button, action, start in result_buttons:
             event = button.click(use_result(action), inputs=[results_state, selected_state],
-                                 outputs=[studio_image, image_action], queue=False, show_progress=False)
+                                 outputs=[studio_image, image_action, batch_files], queue=False, show_progress=False)
             if start:  # not reached when there is no result to use
                 event.success(lambda: None, _js='studio_generate', queue=False, show_progress=False)
+        for event in (quick_button.click, quick_text.submit):
+            event(show_errors(change_result), inputs=[results_state, selected_state, quick_text] + generate_inputs,
+                  outputs=[run_started, note, image_seed, quick_text], show_progress=False)
         to_view = "() => { setTimeout(() => document.querySelector('#compare_view .compare, #compare_view .preview')?.scrollIntoView({block: 'center'}), 100); }"
         result_compare_button.click(show_comparison, inputs=[results_state, selected_state, source_state],
                                     outputs=compare_view, queue=False, show_progress=False) \
@@ -1692,6 +1758,8 @@ with shared.gradio_root:
         history_note.blur(show_errors(lambda path, text: studio.save_note(OUTPUTS, existing(path), text)), inputs=[history_selected, history_note], **quiet)
         history_reuse_button.click(history_reuse, inputs=[history_selected, inpaint_mode], outputs=load_data_outputs + [workspace], **quiet).then(**sort_styles)
         history_input_button.click(lambda path: (studio.load_image(existing(path)), to_create), inputs=history_selected, outputs=[studio_image, workspace], **quiet)
+        history_change_button.click(lambda path: (studio.load_image(existing(path)), studio.CHANGE, None, to_create), inputs=history_selected,
+                                    outputs=[studio_image, image_action, batch_files, workspace], **quiet).success(lambda: None, _js='studio_ask_change', **quiet)
         history_editor_button.click(lambda path, was_design: to_editor(existing(path), was_design), inputs=[history_selected, editor.is_design], outputs=opened_editor, **quiet)
         history_favourite_button.click(show_errors(lambda path: favourite(existing(path))), inputs=history_selected, outputs=note, **quiet).then(**same_page)
         after_delete = [history_trashed, history_selected, history_picture, history_tools, history_undo_button, note]

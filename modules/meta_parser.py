@@ -10,6 +10,7 @@ import fooocus_version
 import modules.config
 import modules.sdxl_styles
 from modules.flags import MetadataScheme, Performance, Steps
+from modules import sentence_models
 from modules.flags import SAMPLERS, CIVITAI_NO_KARRAS
 from modules.hash_cache import sha256_from_cache
 from modules.util import quote, unquote, extract_styles_from_prompt, is_json, get_file_from_folder_list
@@ -538,7 +539,7 @@ class FooocusMetadataParser(MetadataParser):
 
     def to_json(self, metadata: dict) -> dict:
         for key, value in metadata.items():
-            if value in ['', 'None']:
+            if value in ['', 'None', *sentence_models.NAMES]:
                 continue
             if key in ['base_model', 'refiner_model']:
                 metadata[key] = self.replace_value_with_filename(key, value, modules.config.model_filenames)
