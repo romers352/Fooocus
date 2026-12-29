@@ -426,18 +426,9 @@ def draw(plan, prompt: str, seed: int, say=lambda done, text, preview: None, sto
         return result
 
 
-def write(idea: str, seed: int, model: str, say=lambda percentage, text: None) -> str:
-    """Turns a short idea, in any language the reader knows, into a full description."""
-    idea, never = (idea or '').strip(), lambda: False
-    if not idea:
-        raise EngineError('Type a short prompt first.')
-    prepare(model, say, never)
+def write(model: str, system: str, text: str, length: int, stopped=lambda: False, preparing=lambda percentage, text: None, **more) -> str:
+    """Lets the text reader answer. It is a language model that knows many languages."""
+    prepare(model, preparing, stopped)
     with _lock:
-        _start(model, say, never)
-        text = _follow(sentence_models.writer(idea, seed), model, lambda done, news, _: say(95, news), never)['text'][0]
-    text = ' '.join(text.split())
-    if text[:1] == text[-1:] == '"' and text.count('"') == 2:  # the whole answer is in quotation marks
-        text = text[1:-1].strip()
-    if not text:
-        raise EngineError('No text came back. Try again.')
-    return text
+        _start(model, preparing, stopped)
+        return _follow(sentence_models.writer(model, system, text, length, **more), model, lambda *_: None, stopped)['text'][0].strip()

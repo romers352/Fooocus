@@ -25,6 +25,13 @@ class AsyncTask:
         self.seamless = False  # make a picture that repeats without visible edges
         self.change = False  # the first input picture is the one to change, see modules/sentence_models.py
         self.references = []  # (what it shows, picture) for the models that read sentences
+        self.keep = False  # everything that is not part of the change stays exactly the same
+        self.about = ''  # what the picture to change shows
+        self.cast = []  # entries of the project that are in this picture
+        self.understand = self.internet = False  # work out what the words mean first, and look names up, see modules/understanding.py
+        self.understood, self.reading = {}, None  # picture -> what the words were understood as, and the same for the one being made
+        self.own_words = None  # what the user wrote, when the prompt is not that. It is what gets saved with the picture
+        self.again = None  # for a change: what is needed to make it once more, see start_run in webui.py
         self.problem = None  # a message for the page
 
         self.performance_loras = []
@@ -175,6 +182,7 @@ class EarlyReturnException(BaseException):
 def worker():
     global async_tasks
 
+    import contextlib
     import os
     import traceback
     import math
@@ -189,7 +197,7 @@ def worker():
     sentence_engine.end_left_over()  # before SDXL needs the graphics card
     import modules.default_pipeline as pipeline
     from modules.seamless import seamless
-    from modules import sentence_models, studio
+    from modules import sentence_models, studio, understanding
     import modules.core as core
     import modules.flags as flags
     import modules.patch
@@ -237,6 +245,8 @@ def worker():
             imgs = default_censor(imgs)
 
         async_task.results = async_task.results + imgs
+        if async_task.reading is not None:
+            async_task.understood |= {path: async_task.reading for path in imgs if isinstance(path, str)}
 
         if do_not_show_finished_images:
             return
@@ -350,7 +360,8 @@ def worker():
     def save_and_log(async_task, height, imgs, task, use_expansion, width, loras, persist_image=True) -> list:
         img_paths = []
         for x in imgs:
-            d = [('Prompt', 'prompt', task['log_positive_prompt']),
+            own_words = async_task.own_words or task['log_positive_prompt']
+            d = [('Prompt', 'prompt', own_words),
                  ('Negative Prompt', 'negative_prompt', task['log_negative_prompt']),
                  ('Fooocus V2 Expansion', 'prompt_expansion', task['expansion']),
                  ('Styles', 'styles',
@@ -395,7 +406,7 @@ def worker():
             metadata_parser = None
             if async_task.save_metadata_to_images:
                 metadata_parser = modules.meta_parser.get_metadata_parser(async_task.metadata_scheme)
-                metadata_parser.set_data(task['log_positive_prompt'], task['positive'],
+                metadata_parser.set_data(own_words, task['positive'],
                                          task['log_negative_prompt'], task['negative'],
                                          async_task.steps, async_task.base_model_name, async_task.refiner_model_name,
                                          loras, async_task.vae_name)
@@ -1488,14 +1499,25 @@ def worker():
             rng = random.Random(seed)
             prompt = apply_arrays(apply_wildcards(async_task.prompt, rng, i, async_task.read_wildcards_in_order), i)
             styles = async_task.style_selections
-            text = sentence_models.written(prompt, studio.look_name(styles), styles, plan.notes, async_task.negative_prompt, rng)
-            print(f'[New models] {plan.model}, {plan.width} x {plan.height}, seed {seed}: {text}')
 
             def say(done, news, preview=None):
                 async_task.yields.append(['preview', (int(5 + 90 * (i + done) / count), news if count == 1 else f'{news}, image {i + 1}/{count}', preview)])
 
             try:
-                image = sentence_engine.draw(plan, text, seed, say, stopped, preparing)
+                sentence_engine.prepare(plan.model, preparing, stopped)
+                async_task.reading = understanding.read_words(async_task, prompt, plan.model, lambda news: say(0, news), stopped, part=plan.painted is not None)
+                async_task.yields.append(['understood', async_task.reading])
+                words = sentence_models.sentences(async_task.reading.text, understanding.ending(async_task, plan.painted is not None, prompt.endswith(understanding.KEEP)))
+                # a change keeps the look of the picture
+                text = sentence_models.written(words, 'Natural' if async_task.change else studio.look_name(styles), styles, plan.notes, '' if async_task.change else async_task.negative_prompt, rng, words=prompt)
+                print(f'[New models] {plan.model}, {plan.width} x {plan.height}, seed {seed}: {text}')
+                image, changed = plan.finished(sentence_engine.draw(plan, text, seed, say, stopped, preparing))
+                if not changed:
+                    say(0, 'Nothing changed, trying once more ...')
+                    seed = (seed + count) % (constants.MAX_SEED + 1)  # not one of the other pictures
+                    image, changed = plan.finished(sentence_engine.draw(plan, text, seed, say, stopped, preparing))
+                if not changed:
+                    async_task.problem = 'The picture did not change. Say it in other words, or paint over the part with "Edit part of it".'
             except sentence_engine.Stopped:
                 if async_task.last_stop != 'skip':
                     break
@@ -1513,7 +1535,7 @@ def worker():
                 say(1, 'Checking for NSFW content ...')
                 sentence_engine.stop()  # the check needs the graphics card too
                 image, = default_censor([image])
-            details = [('Prompt', 'prompt', prompt), ('Styles', 'styles', str(styles)), ('Resolution', 'resolution', str((plan.width, plan.height))),
+            details = [('Prompt', 'prompt', async_task.own_words or prompt), ('Styles', 'styles', str(styles)), ('Resolution', 'resolution', str((plan.width, plan.height))),
                        ('Base Model', 'base_model', plan.model), ('Seed', 'seed', str(seed)), ('Version', 'version', 'Fooocus v' + fooocus_version.version)]
             parser = None
             if async_task.save_metadata_to_images:  # the other scheme is only for Stable Diffusion
@@ -1534,8 +1556,15 @@ def worker():
                 if reads_sentences:
                     sentence_handler(task)
                 else:
-                    sentence_engine.stop()
-                    handler(task)
+                    with contextlib.suppress(sentence_engine.Stopped):
+                        one_less = lambda: task.last_stop == 'skip' and task.image_number > 1  # skipping one picture does not skip the others
+                        understanding.translate_for_sdxl(task, lambda news: task.yields.append(['preview', (1, news, None)]), lambda: task.last_stop is not False and not one_less())
+                        if one_less():
+                            task.last_stop, task.image_number = False, task.image_number - 1
+                        if task.reading is not None:
+                            task.yields.append(['understood', task.reading])
+                        sentence_engine.stop()
+                        handler(task)
                 if task.generate_image_grid:
                     build_image_wall(task)
                 task.yields.append(['finish', task.results])

@@ -28,7 +28,7 @@ def job(**values):
 
 def task(model=m.FLUX, **values):
     empty = dict(base_model_name=model, aspect_ratios_selection='1152×896 <span> ∣ 9:7</span>', overwrite_width=-1, overwrite_height=-1, input_image_checkbox=False, current_tab='uov',
-                 uov_input_image=None, uov_method=flags.disabled, cn_tasks={x: [] for x in flags.ip_list}, references=[], change=False)
+                 uov_input_image=None, uov_method=flags.disabled, cn_tasks={x: [] for x in flags.ip_list}, references=[], change=False, keep=False)
     return types.SimpleNamespace(**(empty | values))
 
 
@@ -135,7 +135,7 @@ class TestText(unittest.TestCase):
 
     def test_the_own_words_cannot_change_the_page_or_the_recipe(self):
         words = '"}, "seed": 1, <script>alert(1)</script>'
-        for graph in (m.z_image(words, 64, 64, 7), m.flux(words, 64, 64, 7), m.writer(words, 7)):
+        for graph in (m.z_image(words, 64, 64, 7), m.flux(words, 64, 64, 7), m.writer(m.FLUX, 'Read.', words, 7)):
             self.assertEqual(sum(words in str(value) for node in graph.values() for value in node['inputs'].values()), 1)
         self.assertNotIn('<script>', m.info_html(m.FLUX, '<script>'))
 
@@ -212,12 +212,19 @@ class TestPlan(unittest.TestCase):
             self.assertEqual(seen, ['b.png', 'a.png'], side)
 
     def test_every_connection_leads_to_a_part_that_exists(self):
-        for graph in (m.z_image('x', 64, 64, 1), m.z_image('x', 64, 64, 1, 'a.png', 0.4), m.flux('x', 64, 64, 1), m.flux('x', 64, 64, 1, ['a', 'b', 'c', 'd']), m.writer('x', 1)):
+        for graph in (m.z_image('x', 64, 64, 1), m.z_image('x', 64, 64, 1, 'a.png', 0.4), m.flux('x', 64, 64, 1), m.flux('x', 64, 64, 1, ['a', 'b', 'c', 'd']), m.writer(m.FLUX, 'Read.', 'x', 1)):
             for node in graph.values():
                 for value in node['inputs'].values():
                     if isinstance(value, list):
                         self.assertIn(value[0], graph)
             self.assertIn('save', graph)
+
+    def test_reading_keeps_the_drawing_model_in_memory(self):
+        """What the engine finds in a job with the same settings, it does not throw away."""
+        for model, drawn in ((m.Z_IMAGE, m.z_image('x', 64, 64, 1)), (m.FLUX, m.flux('x', 64, 64, 1))):
+            read = m.writer(model, 'Read.', 'x', 1)
+            for name in ('file', 'vae', 'reader'):
+                self.assertEqual(read[name], drawn[name])
 
     def test_every_file_is_pinned(self):
         for files in m.FILES.values():

@@ -29,7 +29,7 @@ def show_errors(function):
         try:
             return function(*args, **kwargs)
         except ValueError as e:
-            if isinstance(e, studio.StudioError) or type(e).__module__ == 'modules.model_links':
+            if isinstance(e, studio.StudioError) or type(e).__module__ in ('modules.model_links', 'modules.internet'):
                 raise gr.Error(str(e))
             raise
     return wrapped
@@ -140,7 +140,7 @@ def member_form(root: str, project_id: str | None, member_id: str, image=None) -
             studio.load_image(path) if path else image, gr.update(visible=bool(entry['id'])), projects.cast_html(root, project, entry['id'])]
 
 
-def connect_projects(ui, create, note, workspace, studio_image, editor, describe):
+def connect_projects(ui, create, note, workspace, studio_image, tool_on, editor, describe):
     """`create` holds the parts of a project that are visible on the Create page."""
     root, pid, to_create = modules.config.path_outputs, create.project_id, gr.Tabs.update(selected='create')
     changing = [create.mentions, create.follow_card, ui.cards, ui.cast, ui.gallery, ui.no_pictures, ui.paths, ui.picture_tools, ui.picked_path]
@@ -229,7 +229,7 @@ def connect_projects(ui, create, note, workspace, studio_image, editor, describe
 
     ui.gallery.select(picked, inputs=ui.paths, outputs=[ui.picked_path, ui.picked, ui.picture_tools], **QUIET)
     on(ui.follow.click, continue_from, [pid, ui.picked_path], changing + [create.follow, workspace, note])
-    on(ui.input.click, lambda path: (studio.load_image(existing(path)), to_create), ui.picked_path, [studio_image, workspace])
+    on(ui.input.click, lambda path: (studio.load_image(existing(path)), studio.OWN, to_create), ui.picked_path, [studio_image, tool_on, workspace])
     on(ui.cast_from.click, lambda project_id, path: member_form(root, project_id, 'new', studio.load_image(existing(path))), [pid, ui.picked_path], form) \
         .success(None, _js=to_form)
     on(ui.editor.click, lambda path, was_design: open_in_editor(editor, existing(path), was_design) + [gr.Tabs.update(selected='editor')],

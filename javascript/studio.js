@@ -66,8 +66,52 @@ function update_studio_cards() {
 
 onAfterUiUpdate(update_studio_cards);
 
+// The place to paint on gets the shape of its picture. A canvas wider than its column would be cut off, and the zoom
+// script would move it at the first touch, which costs the first stroke.
+document.addEventListener("load", (event) => {
+    const box = event.target.tagName === "IMG" && event.target.closest("#inpaint_canvas");
+    if (box) box.style.setProperty("--shape", event.target.naturalWidth / event.target.naturalHeight);
+}, true);
+
+// ---- the three columns: on smaller screens one part at a time ----
+function studio_show(view) {
+    if (view === "picture" && window.innerWidth >= 760) return;  // the picture is always there
+    document.body.dataset.view = view;
+    document.querySelectorAll("#view_switch button").forEach((button) => button.setAttribute("aria-pressed", button.dataset.view === view));
+    window.dispatchEvent(new Event("resize"));  // places to paint on measure themselves again
+}
+
+// A page that opens with the pictures of an earlier run stays on the words.
+let studio_used = false;
+for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { studio_used = true; }, {capture: true, once: true});
+
+function studio_run_started() {
+    if (studio_used) studio_show("picture");
+}
+
+function studio_tools(tab) {
+    [...document.querySelectorAll("#tool_tabs > .tab-nav button")].find((button) => button.textContent.trim() === tab)?.click();
+    studio_show("tools");
+}
+
+function studio_all_looks(button) {
+    const all = button.getAttribute("aria-expanded") !== "true";  // the button keeps it, Gradio rewrites the classes of the looks
+    button.setAttribute("aria-expanded", all);
+    button.textContent = all ? "Show fewer looks" : `Show all ${document.querySelectorAll("#look label").length} looks`;
+}
+
+// Puts words into the field, or adds them to what is there.
+function studio_words(text, add = false) {
+    const box = studio_box("positive_prompt"), before = add ? box.value.trim() : "";
+    box.value = before ? `${before}${/[.!?,;:]$/.test(before) ? "" : ","} ${text}` : text;
+    updateInput(box);
+    studio_show("words");
+    box.focus();
+}
+
 // Start page: choose a look and, for the ideas, a prompt.
 function studio_pick(look, prompt) {
+    studio_show("words");
     const label = [...document.querySelectorAll("#look label")].find((x) => label_name(x) === look);
     label?.querySelector("input").click();
     label?.scrollIntoView({block: "nearest", inline: "center"});
@@ -111,16 +155,18 @@ onUiLoaded(function() {
 
 // Gradio ignores painting on an image that was loaded while the canvas was hidden. Wait until the paint area is
 // visible and the panel has finished widening.
-async function wait_for_paint_area(action, image) {
-    if (["Edit part of it", "Erase something"].includes(action) && image) {
+async function wait_for_paint_area(action, on, path, image) {
+    if (!["Edit part of it", "Erase something"].includes(action)) return [action, on, path, null];  // the picture need not travel
+    if (on === "The chosen picture" ? path : image) {
+        studio_show("picture");
         const pause = () => new Promise((resolve) => setTimeout(resolve, 150));
         for (let attempts = 0; attempts < 20 && !document.querySelector("#inpaint_canvas")?.offsetParent; attempts++) {
             await pause();
         }
-        document.getElementById("image_tools").scrollIntoView();
+        document.getElementById("paint_area").scrollIntoView({block: "center"});
         await pause();
     }
-    return [action, image];
+    return [action, on, path, image];
 }
 
 // ---- buttons inside HTML parts: they write to a hidden text box, and Gradio sends its value to the server ----
@@ -217,6 +263,7 @@ function studio_generate() {
 
 // ---- a run ends, or the connection was lost ----
 function studio_ask_change(tries = 40) {
+    studio_tools("Tools");
     const box = studio_box("change_text");
     if (!box?.offsetParent && tries > 0) return void setTimeout(() => studio_ask_change(tries - 1), 200);  // the server shows the box first
     box?.scrollIntoView({block: "center"});
@@ -230,8 +277,15 @@ onUiUpdate(() => {  // not onAfterUiUpdate: that waits for a quiet moment, and a
     if (stop && !stop.classList.contains("hidden")) studio_was_running = true;
 });
 
+// After a run the first picture is the chosen one, also when another one was open before.
+function studio_first_picture() {
+    const first = document.querySelector("#final_gallery .thumbnails button, #final_gallery .grid-container button");
+    if (first && !first.matches(".thumbnails .selected")) first.click();
+}
+
 function studio_finished() {
     refresh_grid_delayed();
+    studio_first_picture();
     if (document.body.classList.contains("connection_lost")) return;  // the run goes on without this page
     if (!studio_was_running) return;  // the page was opened after the run had ended
     studio_was_running = false;

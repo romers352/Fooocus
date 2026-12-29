@@ -7,6 +7,7 @@ import html
 import math
 import re
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -79,20 +80,18 @@ LOOK_SENTENCES = {
     'Paper cut': 'A layered paper-cut scene with depth between the sheets.',
 }
 
-CHANGE_IDEAS = ['Make it evening with warm lamps', 'Make it winter with snow', 'Turn it into a pencil drawing', 'Give the person a red jacket',
-                'Remove the people in the background', 'Change the text on the sign to "Open"']
-
-WRITER = ('You write descriptions for an image generator. Rewrite the idea of the user as one clear description of a single picture in English, in three to six plain sentences. '
-          'Keep every fact exactly: names, numbers, colours, positions, actions, and words in quotation marks. Describe who or what is where, what happens, the place, the light and the mood. '
-          'Do not add people, animals or written words that the user did not ask for. Answer with the description only.')
+# short name -> what is written into the field
+CHANGE_IDEAS = {'Evening': 'Make it evening with warm lamps', 'Winter': 'Make it winter with snow', 'Pencil drawing': 'Turn it into a pencil drawing', 'Red jacket': 'Give the person a red jacket',
+                'Remove people': 'Remove the people in the background', 'New text': 'Change the text on the sign to "Open"'}
 
 
 # ---------- which model draws ----------
 
-def model_for(value, sdxl: str, seamless: bool = False) -> str:
+def model_for(value, sdxl: str, seamless: bool = False, change: bool = False) -> str:
     """The model that can do this job. `value` reads one of the worker's inputs, `sdxl` is the SDXL model chosen last.
 
-    The newer models draw and change whole pictures. Painting over a part, enlarging, repairing, outlines and patterns stay with SDXL.
+    The newer models draw and change pictures. Erasing, enlarging, repairing, outlines and patterns stay with SDXL.
+    `change` says that the words tell what should be different, in the whole picture or in the painted part.
     """
     chosen = value('base_model')
     if chosen not in NAMES:
@@ -104,6 +103,8 @@ def model_for(value, sdxl: str, seamless: bool = False) -> str:
     if value('mixing_image_prompt_and_vary_upscale') or value('mixing_image_prompt_and_inpaint'):
         return sdxl  # two tools at once, a developer setting
     tab = value('current_tab')
+    if change and tab == 'inpaint':
+        return FLUX
     if tab == 'uov' and value('uov_input_image') is not None and value('uov_method') != flags.disabled:
         return Z_IMAGE if value('uov_method') in VARIATION else sdxl
     if tab == 'ip':
@@ -122,6 +123,20 @@ def sentences(*parts: str) -> str:
     return ' '.join(x if x[-1] in '.!?,;:…。！？' or x is parts[-1] else f'{x}.' for x in parts)
 
 
+# an inch mark, like in 24" monitor, does not begin a quotation
+_QUOTES = re.compile(r'(?<!\d)"([^"]+)"|“([^”]+)”|„([^“”]+)[“”]|«([^»]+)»|「([^」]+)」|(?<!\w)\'([^\']+)\'(?!\w)|‘([^’]+)’')
+NO_WRITING = 'There is no writing anywhere in the picture.'
+
+
+def quoted(text: str) -> list[str]:
+    """Words the user wants to be written in the picture."""
+    return [' '.join(next(filter(None, found)).split()) for found in _QUOTES.findall(text or '')]
+
+
+def no_writing(negative: str, words: str) -> bool:
+    return bool(re.search(r'\b(text|letters)\b', negative or '')) and not quoted(words)
+
+
 def with_look(prompt: str, look: str | None, styles: list[str], rng) -> str:
     """The user's words first and unchanged, then the look as a sentence."""
     if look is not None:
@@ -135,12 +150,15 @@ def with_look(prompt: str, look: str | None, styles: list[str], rng) -> str:
     return prompt.strip()
 
 
-def written(prompt: str, look: str | None, styles: list[str], notes: list[str], negative: str, rng) -> str:
-    """Everything the model reads for one picture. `look` is the name of a built-in look, None for an own mix of styles."""
+def written(prompt: str, look: str | None, styles: list[str], notes: list[str], negative: str, rng, words: str | None = None) -> str:
+    """Everything the model reads for one picture. `look` is the name of a built-in look, None for an own mix of styles.
+
+    `words` are the user's own when the prompt was written by the AI.
+    """
     text = with_look(LORAS_PROMPT_PATTERN.sub('', prompt), look, styles, rng)  # LoRAs are for SDXL, here the tag would only be read as words
     # it cannot be told what to avoid, except for this one thing that a normal sentence can say
-    if re.search(r'\b(text|letters)\b', negative or '') and '"' not in prompt:
-        notes = [*notes, 'There is no writing anywhere in the picture.']
+    if no_writing(negative, prompt if words is None else words):
+        notes = [*notes, NO_WRITING]
     return sentences(text, *notes)
 
 
@@ -223,13 +241,69 @@ def flux(prompt: str, width: int, height: int, seed: int, pictures: list[str] = 
     } | _END
 
 
-def writer(idea: str, seed: int) -> dict:
-    """Uses the part that reads prompts, which is a small language model, to write one."""
-    return {'reader': _node('CLIPLoader', clip_name=_file(Z_IMAGE, 'text_encoders'), type='lumina2'),
-            'write': _node('TextGenerateV2', clip=['reader', 0], prompt=idea, system_prompt=WRITER, max_length=320, thinking=False, use_default_template=True, mtp='off',
-                           sampling_mode='on', **{f'sampling_mode.{name}': value for name, value in dict(
-                               temperature=0.7, top_k=20, top_p=0.8, min_p=0.0, repetition_penalty=1.05, presence_penalty=0.0, seed=seed).items()}),
-            'save': _node('PreviewAny', source=['write', 0])}
+def writer(model: str, system: str, text: str, length: int, seed: int = 0, temperature: float = 0.3) -> dict:
+    """Uses the part that reads prompts, which is a small language model, to answer.
+
+    The loaders of the drawing model stand here unused: what is not part of a job is the first to be thrown out of memory.
+    """
+    return {name: node for name, node in _start(model, '').items() if name in ('file', 'reader', 'vae')} | {
+        'write': _node('TextGenerateV2', clip=['reader', 0], prompt=text, system_prompt=system, max_length=length, thinking=False, use_default_template=True, mtp='off',
+                       sampling_mode='on', **{f'sampling_mode.{name}': value for name, value in dict(
+                           temperature=temperature, top_k=20, top_p=0.9, min_p=0.0, repetition_penalty=1.05, presence_penalty=0.0, seed=seed).items()}),
+        'save': _node('PreviewAny', source=['write', 0])}
+
+
+# ---------- changing a picture without touching the rest ----------
+
+# how much brightness (0 to 255) counts as a change. The model redraws the whole picture, so everything is a little different.
+# ponytail: fixed numbers, measured on nothing but synthetic noise; adjust them here when real changes are missed or patches show
+SEEN = 12
+NOTHING, EVERYTHING = 0.0003, 0.5  # shares of the picture: one spot of 18 x 18 pixels in a picture of 1024 x 1024 is a change
+
+
+def painted_box(mask: np.ndarray) -> tuple[int, int, int, int]:
+    """The painted area with surroundings (left, top, right, bottom), so the model sees where it belongs."""
+    height, width = mask.shape
+    rows, columns = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
+    top, bottom, left, right = rows[0], rows[-1] + 1, columns[0], columns[-1] + 1
+    side = max(1.8 * (right - left), 1.8 * (bottom - top), 0.4 * min(width, height))
+
+    def around(low, high, length):
+        size = min(length, round(max(side, high - low)))
+        start = min(max(0, round((low + high - size) / 2)), length - size)
+        return int(start), int(start + size)
+
+    (left, right), (top, bottom) = around(left, right, width), around(top, bottom, height)
+    return left, top, right, bottom
+
+
+def blend_painted(before: np.ndarray, after: np.ndarray, mask: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray:
+    """Puts the changed part back. Outside the painted area every pixel stays, and its edge is soft towards the inside."""
+    left, top, right, bottom = box
+    area = mask[top:bottom, left:right].astype(np.uint8)
+    soft = max(1, min(area.shape) // 64)
+    framed = cv2.copyMakeBorder(area, soft, soft, soft, soft, cv2.BORDER_REPLICATE)  # the edge of the picture is not an edge of the area
+    part = np.clip(cv2.distanceTransform(framed, cv2.DIST_L2, 5)[soft:-soft, soft:-soft] / (soft + 1), 0, 1)[:, :, None]
+    result = before.copy()
+    new = np.asarray(resized(after, (right - left, bottom - top)), np.float32)
+    result[top:bottom, left:right] = np.round(before[top:bottom, left:right] * (1 - part) + new * part)
+    return result
+
+
+def keep_unchanged(before: np.ndarray, after: np.ndarray, least: float = NOTHING) -> tuple[np.ndarray, float]:
+    """Takes only the changed parts from the new picture. Returns it and which share of the picture changed.
+
+    When no single spot is larger than `least`, nothing changed.
+    """
+    smooth = lambda x: cv2.GaussianBlur(x.astype(np.float32), (0, 0), 2.5)  # small noise disappears, real changes stay
+    changed = (np.abs(smooth(after) - smooth(before)).max(axis=2) > SEEN).astype(np.uint8)
+    changed = cv2.morphologyEx(changed, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    largest = max(cv2.connectedComponentsWithStats(changed)[2][1:, cv2.CC_STAT_AREA], default=0) / changed.size
+    share = float(changed.mean()) if largest > least else 0.0
+    if not 0 < share < EVERYTHING:
+        return after, share
+    part = cv2.GaussianBlur(cv2.dilate(changed, np.ones((33, 33), np.uint8)).astype(np.float32), (17, 17), 0)[:, :, None]
+    return np.round(before * (1 - part) + after * part).astype(np.uint8), share
 
 
 # ---------- one task of the worker ----------
@@ -244,6 +318,7 @@ class Plan:
         height = task.overwrite_height if task.overwrite_height > 0 else int(height)
         self.width, self.height = (max(256, round(x / 16) * 16) for x in (width, height))
         self.strength, self.pictures, self.notes = 1.0, [], []
+        self.painted = self.box = self.kept = None  # for changes: what was painted over, the part around it, and the picture to keep
         tab = task.current_tab if task.input_image_checkbox else None
         varies = tab == 'uov' and task.uov_input_image is not None and task.uov_method in VARIATION
         if varies:
@@ -251,15 +326,33 @@ class Plan:
         if self.model == Z_IMAGE and varies:
             self.strength = VARIATION[task.uov_method]
             self.pictures = [resized(task.uov_input_image, (self.width, self.height))]
-        if self.model == FLUX:
+        if self.model == FLUX and task.change and tab == 'inpaint':
+            canvas = task.inpaint_input_image
+            self.painted, self.kept = canvas['mask'][:, :, 0] > 127, canvas['image'][:, :, :3]
+            self.box = left, top, right, bottom = painted_box(self.painted)
+            self.width, self.height = fitted(right - left, bottom - top)
+            self.pictures = [resized(self.kept[top:bottom, left:right], (self.width, self.height))]
+        elif self.model == FLUX:
             given = [task.uov_input_image] if varies else [image for kind in (flags.cn_ip, flags.cn_ip_face) for image, *_ in task.cn_tasks[kind]] if tab == 'ip' else []
             changes = task.change and bool(given)  # the first picture is the one that changes, so it keeps every detail
+            if changes and task.keep:
+                self.kept = np.asarray(resized(given[0], (self.width, self.height)))
             pictures = (given + [image for _, image in task.references])[:MAX_PICTURES]
             self.pictures = [resized(x, fitted(x.shape[1], x.shape[0], PIXELS if changes and i == 0 else REFERENCE_PIXELS)) for i, x in enumerate(pictures)]
             if given and not changes:
                 self.notes.append('Take over the subject and the style of image 1 in a new picture.' if len(given) == 1 else
                                   f'Combine the subjects and styles of images 1 to {min(len(given), MAX_PICTURES)} in one new picture.')
             self.notes += [note.replace('{n}', str(number)) for number, (note, _) in enumerate(task.references, start=len(given) + 1) if number <= MAX_PICTURES]
+
+    def finished(self, image: np.ndarray) -> tuple[np.ndarray, bool]:
+        """The drawn picture with everything that had to stay, and whether something is different at all."""
+        if self.kept is None:
+            return image, True
+        if self.painted is None:
+            image, share = keep_unchanged(self.kept, image)
+            return image, share > 0
+        image = blend_painted(self.kept, image, self.painted, self.box)
+        return image, keep_unchanged(self.kept, image, min(NOTHING, 0.05 * float(self.painted.mean())))[1] > 0
 
     def recipe(self, prompt: str, seed: int, files: list[str]) -> dict:
         if self.model == Z_IMAGE:
@@ -274,9 +367,9 @@ def info_html(model: str, state: str) -> str:
         return ''
     facts = ''.join(f'<li>{html.escape(x)}</li>' for x in FACTS[model])
     return (f'<div class="model_info"><p class="state{" ready" if state == "Ready" else ""}">{html.escape(state)}</p><ul>{facts}</ul>'
-            '<p>Upscaling, painting over parts, repairs and patterns are still done by SDXL. Changing between models takes about a minute.</p></div>')
+            '<p>Upscaling, erasing, repairs and patterns are still done by SDXL. Changing between models takes about a minute.</p></div>')
 
 
 def ideas_html() -> str:
     return '<div class="change_ideas">' + ''.join(
-        f'<button type="button" data-text="{html.escape(x)}" onclick="studio_write(\'change_text\', this.dataset.text)">{html.escape(x)}</button>' for x in CHANGE_IDEAS) + '</div>'
+        f'<button type="button" data-text="{html.escape(x)}" onclick="studio_write(\'change_text\', this.dataset.text)">{html.escape(name)}</button>' for name, x in CHANGE_IDEAS.items()) + '</div>'

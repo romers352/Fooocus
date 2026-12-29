@@ -26,11 +26,11 @@ Again, recently many fake websites exist on Google when you search “fooocus”
 
 This fork has a new interface with five pages: Create, Projects, Make, Photo editor and History. It works on a computer and on a phone.
 
-**Create**
+**Create** has three columns: your words, the look and Generate on the left, the picture in the middle, and every tool for that picture on the right. On a phone you switch between them.
 
-- 24 looks with pictures, a prompt builder, "Surprise me", saved prompts and several prompts at once
+- 24 looks with pictures, a prompt builder, saved prompts and several prompts at once. "Surprise me" picks an idea and a look and starts right away, "Improve" writes your words out in full, differently every time you press it, and can be undone.
 - Compare looks: one image in each look you tick, all with the same seed
-- Start from an image: make variations, upscale, fix face and hands, edit part of it, erase something, extend the edges, new background, use as reference, blend images
+- Work on the picture you see or on your own: make variations, upscale, fix face and hands, edit part of it, erase something, extend the edges, new background, use as reference, blend images
 - Run one action on many images, draw a sketch and turn it into an image, remove a background, describe an image as a prompt
 - The buttons under a result start the next step from that image
 - Models as cards (all-round, photo, anime and more), or paste a Civitai or Hugging Face link to add your own model or LoRA
@@ -40,19 +40,27 @@ This fork has a new interface with five pages: Create, Projects, Make, Photo edi
 - Save the settings of an image as your own look
 - Keep adding work while images are being made, change the order or remove what waits
 
+**It understands your words and uses the internet**
+
+- Write short, with mistakes, in Nepali, Hindi or any other language, also mixed. Before the new models draw, a small language model works out what you mean and writes the full description. Under the picture you see "This is what I understood". If something is wrong, correct the text and draw exactly that.
+- Characters, films, places, festivals, clothes and design styles are looked up on Wikipedia, so the picture shows what they look like. The page links the source.
+- "Examples": find openly licensed pictures ([Openverse](https://openverse.org)), or paste a link to a picture or a web page. Up to four of them guide the new picture. Searching for a real person by name is refused.
+- "Ideas": six ideas from what is popular today, or about your own topic
+- Only names, topics and the links you paste leave the computer, never your whole text or your pictures. The switches "Understand my words" and "Use the internet" turn it off. Why it was built this way: [decision record](docs/adr/0002-understand-words-before-drawing.md).
+- SDXL gets your words as you wrote them. Only text in another script is translated for it.
+
 **Models that understand sentences**
 
-Choose the model under the prompt. SDXL is still there with every look, tool and LoRA.
+Press "Drawn by" above Generate to choose the model. SDXL is still there with every look, tool and LoRA.
 
 | Model | Good at | One picture on free Colab | Download |
 | --- | --- | --- | --- |
 | Z-Image Turbo | New pictures from whole sentences, words on signs and posters | about 25 seconds | 12 GB |
-| FLUX.2 klein 4B | Changing a photo by telling it, putting pictures together, the characters and places of your projects | about 13 seconds | 4 GB more |
+| FLUX.2 klein 4B | Changing a photo by telling it, also only the part you paint over, putting pictures together, the characters and places of your projects | about 13 seconds | 4 GB more |
 | SDXL | Looks, LoRAs, your own models, upscaling, painting over parts, repairs, seamless patterns | about 30 seconds | as before |
 
 - "Change it with words": add a photo and write what should be different, like "make it evening" or "change the text on the sign to Open". There is also a line for it under every result.
-- "Combine pictures": up to four pictures in one, like "put the hat from image 2 on the person in image 1"
-- "Improve" writes a full description from a few words
+- "Combine pictures": up to four pictures in one. Use "Pictures to add" for the others, then write something like "put the hat from image 2 on the person in image 1"
 - What a model cannot do goes to the right one by itself. The graphics card has room for one of them at a time, so changing between them takes about a minute.
 - On Colab, leave `new_models` ticked. On your own computer they need a system Python with torch 2.5 or newer (only tested on Linux); start Fooocus with `--new-models`, or choose one on the page.
 - Both models are free to use, also for commercial work (Apache 2.0). They run in [ComfyUI](https://github.com/Comfy-Org/ComfyUI) (GPL-3.0), which is downloaded separately, runs as its own program and can only be reached from the same computer. Why it was built this way: [decision record](docs/adr/0001-second-engine-for-sentence-models.md).

@@ -9,23 +9,30 @@ from modules import layers, makers, photo_editor, projects, sentence_models, stu
 # what the reference pictures of a project can be combined with
 REFERENCE_ACTIONS = (None, studio.VARIATIONS, studio.REFERENCE, studio.BLEND, studio.EDIT, studio.BACKGROUND)
 SENTENCE_REFERENCE_ACTIONS = (None, studio.REFERENCE, studio.BLEND, studio.CHANGE)
+TOLD = (studio.CHANGE, studio.EDIT)  # the words say what should be different, not what the picture shows
 
 
 def make_tasks(new_task, index: dict[str, int], jobs: list[list], labels: list, root: str, project: dict | None = None,
-               action: str | None = None, follow: bool = False, follow_project: bool = True, seamless: bool = False, before: list | None = None, keep_models: bool = False) -> list:
+               action: str | None = None, follow: bool = False, follow_project: bool = True, seamless: bool = False, before: list | None = None, keep_models: bool = False,
+               understand: bool = False, internet: bool = False, about: str = '', keep: bool = False, cast: tuple | None = None,
+               own_words: str | None = None, reading=None) -> list:
     """In a project, every @Name is written out and the reference pictures join in right before the task runs.
 
     `follow` lets each picture carry on from the one before, `follow_project` lets the first one carry on from the project.
     `before` names, for every job, a picture that already exists and comes right before it.
     `keep_models` is for comparing them: Z-Image, which cannot look at pictures, then goes without.
+    `understand` and `internet` are the switches of the page, see modules/understanding.py.
+    For a change, `about` says what the picture shows, and `keep` that everything else has to stay exactly the same.
+    `cast` names the entries whose pictures join in when the words are already written out.
+    `own_words` are saved with the pictures when the prompt was written by the AI, and `reading` is what they were understood as.
     """
-    follow = follow and action != studio.CHANGE  # the picture that changes is the start, not the one before it
-    steps = []  # what happens right before each task runs
+    follow = follow and action not in TOLD  # the picture that changes is the start, not the one before it
+    steps, casts = [], []  # what happens right before each task runs, and who is in it
     for job, earlier in zip(jobs, before or [None] * len(jobs)):
         used, sentences = [], job[index['base_model']] in sentence_models.NAMES
         if project is not None:
             raw = job[index['prompt']]
-            text, used = projects.expand(project, raw, always=action != studio.CHANGE)
+            text, used = projects.expand(project, raw, always=action not in TOLD) if cast is None else (raw, [x for x in project['cast'] if x['id'] in cast])
             fields = ['prompt', 'inpaint_additional_prompt'] + [f'enhance_{tab}_prompt' for tab in range(3)]
             for field in (index[x] for x in fields if x in index):  # these can start with the prompt
                 if isinstance(job[field], str) and (job[field] == raw or raw and job[field].startswith(raw + ', ')):
@@ -33,13 +40,18 @@ def make_tasks(new_task, index: dict[str, int], jobs: list[list], labels: list, 
         pictures = action in (SENTENCE_REFERENCE_ACTIONS if sentences else REFERENCE_ACTIONS) and (used or follow) \
             and not (keep_models and job[index['base_model']] == sentence_models.Z_IMAGE)
         steps.append(functools.partial(_prepare, root, project and project['id'], [x['id'] for x in used], follow, follow_project, earlier, sentences) if pictures else None)
+        casts.append([x['id'] for x in used])
     tasks = []
-    for job, label, step in zip(jobs, labels, steps):
+    for job, label, step, used in zip(jobs, labels, steps, casts):
         # only FLUX can look at pictures, and changing the model in the middle would take a minute each time
         if any(steps) and not keep_models and job[index['base_model']] == sentence_models.Z_IMAGE:
             job[index['base_model']] = sentence_models.FLUX
+        for_sentences = job[index['base_model']] in sentence_models.NAMES
         task = new_task(args=job)
-        task.label, task.seamless, task.change = label, seamless, action == studio.CHANGE
+        task.label, task.seamless, task.change = label, seamless, action in TOLD
+        task.understand, task.internet, task.about, task.keep, task.cast = understand, internet, about, keep, used
+        task.own_words = own_words
+        task.reading = None if for_sentences else reading  # they read for themselves
         if step is not None:
             task.prepare = step
         tasks.append(task)
