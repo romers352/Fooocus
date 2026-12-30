@@ -50,6 +50,7 @@ def make_tasks(new_task, index: dict[str, int], jobs: list[list], labels: list, 
         task = new_task(args=job)
         task.label, task.seamless, task.change = label, seamless, action in TOLD
         task.understand, task.internet, task.about, task.keep, task.cast = understand, internet, about, keep, used
+        task.repairs = action == studio.FIX
         task.own_words = own_words
         task.reading = None if for_sentences else reading  # they read for themselves
         if step is not None:

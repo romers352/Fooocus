@@ -25,8 +25,8 @@ READ = (
     'You prepare requests for an image generator. The user writes in any language, also mixed, with mistakes, or in a language typed with Latin letters. '
     'Work out what the user wants to see. Answer in English with exactly these two lines and nothing else:\n'
     'WISH: the whole request in correct English. Leave nothing out, add nothing, do not say how named things look\n' + _NAMES + '\n\n'
-    'Example request: 2 girl dance wit red umbrela near pashupati, sign "Namaste"\n'
-    'WISH: Two girls dance with a red umbrella near Pashupatinath Temple, and a sign says "Namaste".\n'
+    'Example request: old man feed 5 pijon near pashupati, bord say "Tea"\n'  # small models copy from the example, so nothing in it is asked for often
+    'WISH: An old man feeds five pigeons near Pashupatinath Temple, and a board says "Tea".\n'
     'NAMES: Pashupatinath Temple')
 
 READ_CHANGE = (

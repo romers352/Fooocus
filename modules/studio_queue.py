@@ -148,10 +148,14 @@ class StudioQueue:
                     percentage, title, image = product
                     self._set(progress=(percentage, title), preview=self.preview if image is None else image)
                 elif flag == 'results':
-                    self._set(current=[(x, task.label) for x in product])
+                    self._set(current=[(x, task.label) for x in (product[1:][-1:] if getattr(task, 'repairs', False) else product)])
                 elif flag == 'understood':
                     self._set(reading=product)
                 elif flag == 'finish':
+                    if getattr(task, 'repairs', False) and product:  # the untouched picture comes first, then one for each part that was repaired
+                        if len(product) == 1 and not (batch.stopped or getattr(task, 'last_stop', False) or getattr(task, 'problem', None)):
+                            self._set(problems=self.problems + ['Nothing to repair was found in this picture. Try "Edit part of it" and paint over the spot.'])
+                        product = product[-1:]
                     paths = list(self._sort(product, task))
                     results.append((task, [x for x in paths if isinstance(x, str)]))
                     if batch.source is not None:

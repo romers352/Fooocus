@@ -192,6 +192,40 @@ class TestQueue(unittest.TestCase):
         self.wait()
         self.assertEqual(sorted(self.log), sorted(map(str, range(20))))
 
+    def repair(self, *steps, **more):
+        """A repair hands back the untouched picture first, then the picture again after each part that was repaired."""
+        task = Work('fix', repairs=True, **more)
+        self.queue = StudioQueue(lambda work: work.yields.extend([['results', list(steps[:i])] for i in range(1, len(steps) + 1)] + [['finish', list(steps)]]))
+        self.queue.add(Batch('fix', [task]))
+        self.wait()
+        return self.names(), self.queue.problems
+
+    def test_a_repair_shows_only_the_finished_picture(self):
+        self.assertEqual(self.repair('before', 'face.png', 'face and hands.png'), (['face and hands.png'], []))
+        self.assertEqual(self.repair('before', 'face.png'), (['face.png'], []))
+
+    def test_while_repairing_the_untouched_picture_is_not_a_result(self):
+        task, seen = Work('fix', repairs=True), []
+        self.queue = StudioQueue(lambda work: None)
+        self.queue.add(Batch('fix', [task]))
+        for steps in (['before'], ['before', 'face.png'], ['before', 'face.png', 'hands.png']):
+            task.yields.append(['results', steps])
+            self.wait(lambda: not task.yields)
+            time.sleep(0.05)
+            seen.append(self.names())
+        task.yields.append(['finish', ['before', 'hands.png']])
+        self.wait()
+        self.assertEqual(seen, [[], ['face.png'], ['hands.png']])
+
+    def test_nothing_to_repair_is_said(self):
+        _, problems = self.repair('before')
+        self.assertEqual(len(problems), 1)
+        self.assertIn('Nothing to repair', problems[0])
+
+    def test_a_stopped_repair_does_not_say_there_was_nothing(self):
+        self.assertEqual(self.repair('before', last_stop='stop')[1], [])
+        self.assertEqual(self.repair()[1], [])
+
     def test_titles_are_escaped(self):
         self.add('a')
         self.add('<b>x</b>')

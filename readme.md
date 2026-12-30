@@ -26,7 +26,7 @@ Again, recently many fake websites exist on Google when you search “fooocus”
 
 This fork has a new interface with five pages: Create, Projects, Make, Photo editor and History. It works on a computer and on a phone.
 
-**Create** has three columns: your words, the look and Generate on the left, the picture in the middle, and every tool for that picture on the right. On a phone you switch between them.
+**Create** has three columns. On the left you make a new picture: your words, the look, the shape and Generate. In the middle you look at it and keep it. On the right you change it, with one group of tools open at a time: Change, Repair, Make bigger, Make a new one from it, Cut out. On a phone you switch between them.
 
 - 24 looks with pictures, a prompt builder, saved prompts and several prompts at once. "Surprise me" picks an idea and a look and starts right away, "Improve" writes your words out in full, differently every time you press it, and can be undone.
 - Compare looks: one image in each look you tick, all with the same seed
@@ -84,7 +84,9 @@ Press "Drawn by" above Generate to choose the model. SDXL is still there with ev
 
 Press `?` for the keyboard shortcuts and to turn on a message when your images are ready.
 
-On Colab, tick `save_to_drive` to keep your images in Google Drive. The original Fooocus controls are still there under "All image tools", "Enhance" and "Settings".
+On Colab, tick `save_to_drive` to keep your images in Google Drive. The original Fooocus controls are still there: open "Settings" on the right, then "Expert settings".
+
+Big photos are made smaller in the browser (2048 pixels on the longer side) before they travel, except in the photo editor, which works on the original.
 
 # Features
 

@@ -280,7 +280,7 @@ def _start(model: str, say, stopped):
     global _process, _loaded, _port
     if running() and _loaded == model:
         return
-    say(91, f'Making room for {model} ...')
+    say(2, f'Making room for {model} ...')
     stop()
     _make_room()
     with open(os.path.join(CODE, 'ready'), encoding='utf-8') as file:
@@ -290,7 +290,7 @@ def _start(model: str, say, stopped):
         _port = probe.getsockname()[1]
     for folder in ('input', 'output'):
         os.makedirs(os.path.join(DATA, folder), exist_ok=True)
-    say(92, f'Starting {model} ...')
+    say(3, f'Starting {model}, this takes about a minute ...')
     with open(LOG, 'w', encoding='utf-8') as log:
         # the last option: a repeated job would be answered from memory, with the name of a file that is already gone
         _process = subprocess.Popen([python, os.path.join(CODE, 'main.py'), '--listen', '127.0.0.1', '--port', str(_port), '--base-directory', DATA, '--disable-auto-launch',

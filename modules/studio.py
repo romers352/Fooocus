@@ -42,7 +42,15 @@ BACKGROUND = 'New background'
 BLEND = 'Blend images'
 CHANGE = 'Change it with words'
 TOGETHER = 'Combine pictures'
-ACTIONS = [CHANGE, VARIATIONS, UPSCALE, FIX, EDIT, ERASE, EXTEND, BACKGROUND, REFERENCE, BLEND]
+# the tools on the right, one group is open at a time: name, what is in it, its actions
+TOOL_GROUPS = {
+    'change': ('Change', 'With words, as variations, another background', [CHANGE, VARIATIONS, BACKGROUND]),
+    'repair': ('Repair', 'Face and hands, paint over a part, erase', [FIX, EDIT, ERASE]),
+    'bigger': ('Make bigger', 'Sharper, or more picture around it', [UPSCALE, EXTEND]),
+    'new': ('Make a new one from it', 'As a guide, blended, as an example, in words', [REFERENCE, BLEND]),
+    'cut': ('Cut out', 'Remove the background', []),
+}
+ACTIONS = [action for _, _, actions in TOOL_GROUPS.values() for action in actions]
 PAINT_ACTIONS = (EDIT, ERASE)
 
 # action -> {option label: value handed to the worker}; the first option is the default
@@ -989,11 +997,17 @@ def note_html(text: str) -> str:
 def header_html() -> str:
     from modules.translate import LANGUAGES
     data = {'look-samples': {name: look_sample(name) for name in LOOKS}, 'model-notes': {name: note for name, (_, note) in MODEL_CARDS.items()} | sentence_models.NOTES,
-            'speech': {name: speech for name, (_, speech) in LANGUAGES.items()}}
+            'speech': {name: speech for name, (_, speech) in LANGUAGES.items()}, 'groups': {key: actions for key, (_, _, actions) in TOOL_GROUPS.items()}}
     attributes = ' '.join(f'data-{name}="{html.escape(json.dumps(value))}"' for name, value in data.items())
     return (f'<div id="studio_header" {attributes}><span class="wordmark">F<b>ooo</b>cus</span><span>'
             '<button type="button" class="keys" onclick="studio_help()" aria-label="Shortcuts and alerts" title="Shortcuts and alerts"></button>'
             '<button type="button" class="theme" onclick="studio_theme()" aria-label="Switch between light and dark" title="Light or dark"></button></span></div>')
+
+
+def group_html(key: str) -> str:
+    name, about, _ = TOOL_GROUPS[key]
+    return (f'<button type="button" class="group" data-group="{key}" aria-expanded="false" onclick="studio_group_clicked(this.dataset.group)">'
+            f'<b>{name}</b><small>{about}</small></button>')
 
 
 def start_html(samples: str) -> str:
