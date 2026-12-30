@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import warnings
 from pathlib import Path
 from typing import Any, Literal
@@ -33,6 +35,17 @@ from gradio.interpretation import TokenInterpretable
 
 set_documentation_group("component")
 _Image.init()  # fixes https://github.com/gradio-app/gradio/issues/2843
+
+
+def light_base64(image: _Image.Image) -> str:
+    """JPEG, unless something is see-through: a phone photo as PNG has 26 MB and takes a minute on a home connection."""
+    if image.mode == "RGBA" and image.getextrema()[3][0] == 255:
+        image = image.convert("RGB")
+    if image.mode not in ("RGB", "L"):
+        return processing_utils.encode_pil_to_base64(image)
+    buffer = io.BytesIO()
+    image.save(buffer, "JPEG", quality=95, subsampling=0)
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
 
 @document()
@@ -322,10 +335,12 @@ class Image(
         """
         if y is None:
             return None
-        if isinstance(y, np.ndarray):
+        if isinstance(y, np.ndarray) and y.dtype == np.uint8 and (y.ndim == 2 or y.shape[2] in (3, 4)):
+            return light_base64(_Image.fromarray(y))
+        elif isinstance(y, np.ndarray):
             return processing_utils.encode_array_to_base64(y)
         elif isinstance(y, _Image.Image):
-            return processing_utils.encode_pil_to_base64(y)
+            return light_base64(y)
         elif isinstance(y, (str, Path)):
             return client_utils.encode_url_or_file_to_base64(y)
         else:

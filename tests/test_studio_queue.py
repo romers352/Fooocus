@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 from modules.studio_queue import MAX_WAITING, Batch, StudioQueue
+from modules.understanding import Understood
 
 
 class Work(types.SimpleNamespace):
@@ -49,6 +50,28 @@ class TestQueue(unittest.TestCase):
         self.assertFalse(self.add('d'))
         self.wait()
         self.assertEqual((self.log, self.names()), (['a', 'b', 'c', 'd'], ['a.png', 'b.png', 'c.png', 'd.png']))
+
+    def test_what_was_understood_is_there_while_it_is_made_and_afterwards(self):
+        read = lambda name: Understood(name, f'read {name}', again=([], None, {}))
+
+        def submit(work):
+            work.understood = {f'{work.name}.png': read(work.name)}
+            work.yields += [['understood', read(work.name)]]
+            threading.Thread(target=lambda: (self.gate.wait(5), work.yields.append(['finish', [f'{work.name}.png']])), daemon=True).start()
+        self.queue._submit = submit
+        self.add('a', 'b')
+        self.wait(lambda: self.queue.state().reading == read('a'))
+        self.assertEqual(self.queue.state().understood, {})
+        self.gate.set()
+        self.wait()
+        self.assertEqual(self.queue.state().understood, {'a.png': read('a'), 'b.png': read('b')})
+        self.assertTrue(all(x.again for x in self.queue.state().understood.values()))
+        self.queue._submit = self.submit
+        self.add('c')
+        self.wait()
+        # the tools still need it for the older pictures, but not the pictures that are kept for making a change again
+        self.assertEqual((self.queue.state().understood, self.queue.state().reading), ({'a.png': read('a'), 'b.png': read('b')}, None))
+        self.assertFalse(any(x.again for x in self.queue.state().understood.values()))
 
     def test_a_new_run_starts_with_an_empty_result(self):
         self.gate.set()
@@ -140,9 +163,11 @@ class TestQueue(unittest.TestCase):
 
     def test_a_failing_preparation_is_reported_and_the_rest_goes_on(self):
         self.gate.set()
+        added = threading.Event()  # without it the first run could be over before 'b' came, and 'b' would start a new one
         with mock.patch('traceback.print_exc'):
-            self.queue.add(Batch('broken', [Work('a', prepare=lambda task, done: 1 / 0)]))
+            self.queue.add(Batch('broken', [Work('a', prepare=lambda task, done: added.wait(5) and 1 / 0)]))
             self.add('b')
+            added.set()
             self.wait()
         self.assertEqual((self.names(), len(self.queue.state().problems)), (['b.png'], 1))
 
@@ -166,6 +191,40 @@ class TestQueue(unittest.TestCase):
             thread.join()
         self.wait()
         self.assertEqual(sorted(self.log), sorted(map(str, range(20))))
+
+    def repair(self, *steps, **more):
+        """A repair hands back the untouched picture first, then the picture again after each part that was repaired."""
+        task = Work('fix', repairs=True, **more)
+        self.queue = StudioQueue(lambda work: work.yields.extend([['results', list(steps[:i])] for i in range(1, len(steps) + 1)] + [['finish', list(steps)]]))
+        self.queue.add(Batch('fix', [task]))
+        self.wait()
+        return self.names(), self.queue.problems
+
+    def test_a_repair_shows_only_the_finished_picture(self):
+        self.assertEqual(self.repair('before', 'face.png', 'face and hands.png'), (['face and hands.png'], []))
+        self.assertEqual(self.repair('before', 'face.png'), (['face.png'], []))
+
+    def test_while_repairing_the_untouched_picture_is_not_a_result(self):
+        task, seen = Work('fix', repairs=True), []
+        self.queue = StudioQueue(lambda work: None)
+        self.queue.add(Batch('fix', [task]))
+        for steps in (['before'], ['before', 'face.png'], ['before', 'face.png', 'hands.png']):
+            task.yields.append(['results', steps])
+            self.wait(lambda: not task.yields)
+            time.sleep(0.05)
+            seen.append(self.names())
+        task.yields.append(['finish', ['before', 'hands.png']])
+        self.wait()
+        self.assertEqual(seen, [[], ['face.png'], ['hands.png']])
+
+    def test_nothing_to_repair_is_said(self):
+        _, problems = self.repair('before')
+        self.assertEqual(len(problems), 1)
+        self.assertIn('Nothing to repair', problems[0])
+
+    def test_a_stopped_repair_does_not_say_there_was_nothing(self):
+        self.assertEqual(self.repair('before', last_stop='stop')[1], [])
+        self.assertEqual(self.repair()[1], [])
 
     def test_titles_are_escaped(self):
         self.add('a')

@@ -42,7 +42,15 @@ BACKGROUND = 'New background'
 BLEND = 'Blend images'
 CHANGE = 'Change it with words'
 TOGETHER = 'Combine pictures'
-ACTIONS = [CHANGE, VARIATIONS, UPSCALE, FIX, EDIT, ERASE, EXTEND, BACKGROUND, REFERENCE, BLEND]
+# the tools on the right, one group is open at a time: name, what is in it, its actions
+TOOL_GROUPS = {
+    'change': ('Change', 'With words, as variations, another background', [CHANGE, VARIATIONS, BACKGROUND]),
+    'repair': ('Repair', 'Face and hands, paint over a part, erase', [FIX, EDIT, ERASE]),
+    'bigger': ('Make bigger', 'Sharper, or more picture around it', [UPSCALE, EXTEND]),
+    'new': ('Make a new one from it', 'As a guide, blended, as an example, in words', [REFERENCE, BLEND]),
+    'cut': ('Cut out', 'Remove the background', []),
+}
+ACTIONS = [action for _, _, actions in TOOL_GROUPS.values() for action in actions]
 PAINT_ACTIONS = (EDIT, ERASE)
 
 # action -> {option label: value handed to the worker}; the first option is the default
@@ -57,20 +65,35 @@ OPTIONS = {
 }
 
 HINTS = {
-    CHANGE: 'Write what should be different, in a whole sentence. FLUX changes the picture and keeps its shape.',
-    VARIATIONS: 'Creates new versions of your image. A prompt is optional.',
-    UPSCALE: 'Makes your image larger and sharper.',
-    REFERENCE: 'Creates a new image guided by yours. Describe what you want in the prompt.',
-    EDIT: 'Paint over the part to change below, then describe the change in the prompt.',
-    ERASE: 'Paint over what should disappear below, then press Generate. The prompt is ignored.',
+    CHANGE: 'FLUX changes the picture and keeps its shape.',
+    VARIATIONS: 'Draws new versions of the picture.',
+    UPSCALE: 'Makes the picture larger and sharper.',
+    REFERENCE: 'Draws a new picture guided by this one.',
+    EDIT: 'Paint over the part in the middle, then write what should be there. The rest stays exactly as it is.',
+    ERASE: 'Paint over what should disappear, in the middle.',
     FIX: 'Finds faces or hands and redraws only those with more detail.',
     EXTEND: 'Adds more picture around the edges.',
-    BLEND: 'Mixes up to 4 images into a new one. Add the others under "Many images at once".',
-    BACKGROUND: 'Keeps the subject and replaces what is behind it. Describe the new background in the prompt.',
+    BLEND: 'Mixes your picture and the ones you add into a new one, 4 at most.',
+    BACKGROUND: 'Keeps the subject and replaces what is behind it.',
 }
 
+# action -> label and example of its own field for words. The others need none
+TOOL_WORDS = {
+    CHANGE: ('What should change?', 'Make the jacket red'),
+    EDIT: ('What should be there?', 'A red wool hat'),
+    BACKGROUND: ('What should be behind it?', 'A beach at sunset'),
+    VARIATIONS: ('What it shows (optional)', 'Empty: the words it was made with'),
+    REFERENCE: ('What should the new picture show?', 'Empty: your words on the left'),
+    BLEND: ('What should the new picture show?', 'Empty: your words on the left'),
+}
+_OWN_WORDS = ('What it shows (optional)', 'A cat on a sofa')  # nobody knows what an own picture was made with
+TOOL_BUTTONS = {CHANGE: 'Change it', VARIATIONS: 'Draw variations', UPSCALE: 'Upscale it', FIX: 'Repair it', EDIT: 'Change the painted part', ERASE: 'Erase it',
+                EXTEND: 'Extend it', BACKGROUND: 'Replace the background', REFERENCE: 'Draw a new picture', BLEND: 'Blend them'}
+CHOSEN, OWN = 'The chosen picture', 'My own picture'  # what the tools work on
+MAX_EXAMPLES = 4
+
 # who does it while one of the models that read sentences is chosen, everything else is done by SDXL
-_DRAWN_BY = {CHANGE: '', VARIATIONS: ' Z-Image draws them.', REFERENCE: ' FLUX does this, outlines and depth are done by SDXL.', BLEND: ' FLUX does this.'}
+_DRAWN_BY = {CHANGE: '', VARIATIONS: ' Z-Image draws them.', REFERENCE: ' FLUX does this, outlines and depth are done by SDXL.', BLEND: ' FLUX does this.', EDIT: ' FLUX does this.'}
 
 # closest size SDXL was trained on for each common use
 SIZE_PRESETS = {
@@ -188,7 +211,7 @@ def option_choices(action) -> list[str]:
 
 def action_hint(action: str, base_model: str, option: str | None = None) -> str:
     if action == CHANGE and option == TOGETHER:
-        return 'Your picture is image 1, the ones under "Many images at once" are image 2 to 4. For example: "Put the hat from image 2 on the person in image 1".'
+        return 'Your picture is image 1, the ones you add are image 2 to 4. For example: "Put the hat from image 2 on the person in image 1".'
     return HINTS[action] + (_DRAWN_BY.get(action, ' SDXL does this.') if base_model in sentence_models.NAMES else '')
 
 
@@ -231,9 +254,31 @@ def build_negative_prompt(text: str | None, chosen) -> str:
     return with_phrases(text, itertools.chain(*[AVOID[x] for x in chosen or []]), itertools.chain(*AVOID.values()))
 
 
-def surprise_prompt() -> str:
+def surprise(words: str | None, last: str | None) -> tuple[str, str]:
+    """New words, and what of them was made up. Words the user wrote stay, only place and light are added or replaced."""
+    words = (words or '').strip()
+    own = words.removesuffix(last or '').rstrip(' ,') if last else words
     subject, place, light = (random.choice(options) for options in SURPRISE)
-    return f'{subject} {place}, {light}'
+    made_up = f'{place}, {light}' if own else f'{subject} {place}, {light}'
+    return f'{own} {made_up}' if own else made_up, made_up
+
+
+def takes_more(action: str | None, option: str | None) -> bool:
+    """Whether several pictures become one."""
+    return action == BLEND or action == CHANGE and option == TOGETHER
+
+
+def tool_field(action: str, own: bool) -> tuple[str, str] | None:
+    """Label and example of the field for words, None when the tool needs none. `own` means that the user added the picture."""
+    return _OWN_WORDS if own and action in (VARIATIONS, UPSCALE, FIX, EXTEND) else TOOL_WORDS.get(action)
+
+
+def tool_words(action: str, words: str | None, made_with: str | None, left: str | None, own: bool = False) -> str:
+    """The words a tool works with: its own, or those the picture was made with, or those for new pictures."""
+    words = ' '.join((words or '').split()) if tool_field(action, own) else ''  # the field of another tool may still hold something
+    if action in (EDIT, BACKGROUND) and not words:
+        raise StudioError(f'Write first: {TOOL_WORDS[action][0]} For example "{TOOL_WORDS[action][1].lower()}".')
+    return words or ((left if action in (REFERENCE, BLEND) else made_with) or '').strip()
 
 
 @lru_cache(maxsize=None)
@@ -400,7 +445,7 @@ def _check_count(name: str, images: list):
     slots = modules.config.default_controlnet_image_count
     if not 2 <= len(images) <= slots:
         raise StudioError(f'"{name}" needs 2 to {slots} images. You added {len(images)}. '
-                          'Put the others under "Many images at once".')
+                          'Use "Pictures to add" for the others.')
 
 
 def blend_overrides(images: list[np.ndarray]) -> dict:
@@ -438,7 +483,7 @@ def build_jobs(args: list, index: dict[str, int], action: str | None, option: st
     looks = list(looks or [None])
 
     if images[0] is not None:
-        together = action == BLEND or action == CHANGE and option == TOGETHER
+        together = takes_more(action, option)
         if together:
             images = [([image] if image is not None else []) + batch]
         if action == CHANGE:
@@ -451,7 +496,7 @@ def build_jobs(args: list, index: dict[str, int], action: str | None, option: st
             if batch:
                 raise StudioError(f'"{action}" works on one image at a time. Remove the extra images first.')
             if not has_painted_area(args[index['inpaint_input_image']]):
-                raise StudioError('Paint over the part of the image you want to change, then press Generate.')
+                raise StudioError('Paint over the part you want to change first, in the middle.')
 
     runs = len(images) * len(looks) * len(prompts)
     if runs > MAX_JOBS:
@@ -507,8 +552,9 @@ def _library_path(root: str) -> str:
 
 
 def read_library(root: str) -> dict:
-    """Saved prompts (newest first), favourites, albums, notes, looks and models. Images are paths inside the outputs folder."""
-    library = {'prompts': [], 'favourites': [], 'albums': {}, 'notes': {}, 'looks': [], 'models': [], 'language': '', 'project': ''}
+    """Saved and last used prompts (newest first), favourites, albums, notes, looks, models and switches. Images are paths inside the outputs folder."""
+    library = {'prompts': [], 'recent': [], 'favourites': [], 'albums': {}, 'notes': {}, 'looks': [], 'models': [], 'language': '', 'project': '',
+               'understand': True, 'internet': True}
     try:
         with open(_library_path(root), encoding='utf-8') as file:
             stored = json.load(file)
@@ -516,7 +562,7 @@ def read_library(root: str) -> dict:
             if not isinstance(stored.get(key, empty), type(empty)):
                 raise ValueError(key)
             library[key] = stored.get(key, empty)
-        for key in ('prompts', 'favourites'):
+        for key in ('prompts', 'recent', 'favourites'):
             library[key] = [x for x in library[key] if isinstance(x, str)]
     except FileNotFoundError:
         pass
@@ -547,6 +593,31 @@ def save_prompt(root: str, text: str | None) -> list[str]:
     if not text:
         raise StudioError('Type a prompt first.')
     return _change_library(root, 'prompts', text, True)
+
+
+def remember_words(root: str, prompts: list[str]):
+    """The list "Last used"."""
+    new = list(dict.fromkeys(x.strip() for x in prompts if x and x.strip()))[:10]
+    if new:
+        change_library(root, lambda library: library.update(recent=(new + [x for x in library['recent'] if x not in new])[:10]))
+
+
+def saved_html(library: dict) -> str:
+    """Saved and last used words. One click puts them into the field, that needs no server."""
+    use = lambda text: (f'<button type="button" class="words" data-text="{html.escape(text)}" onclick="studio_words(this.dataset.text)" '
+                        f'title="{html.escape(text[:600])}">{html.escape(text[:200])}</button>')
+    delete = lambda text: (f'<button type="button" class="remove" data-text="{html.escape(text)}" onclick="studio_send(\'words_delete\', this.dataset.text)" '
+                           f'aria-label="Delete: {html.escape(text[:60])}" title="Delete"></button>')
+    saved, recent = library['prompts'], [x for x in library['recent'] if x not in library['prompts']]
+    if not saved and not recent:
+        return '<p class="quiet_text">Press Save, and your words wait for you here. The last ones you used are listed too.</p>'
+    return ''.join(f'<h4>{title}</h4><ul class="word_list">{"".join(f"<li>{use(x)}{delete(x) if may_delete else str()}</li>" for x in texts)}</ul>'
+                   for title, texts, may_delete in (('Saved', saved, True), ('Last used', recent, False)) if texts)
+
+
+def ideas_html(ideas: list[str]) -> str:
+    return '<ul class="word_list">' + ''.join(f'<li><button type="button" class="words" data-text="{html.escape(x)}" onclick="studio_words(this.dataset.text)">{html.escape(x)}</button></li>'
+                                              for x in ideas) + '</ul>'
 
 
 def delete_prompt(root: str, text: str | None) -> list[str]:
@@ -826,6 +897,72 @@ def describe_settings(settings: dict | None) -> str:
     return '\n'.join(lines)
 
 
+def details_html(settings: dict | None) -> str:
+    """The words, model, size and seed of the chosen picture."""
+    if not settings:
+        return '<p class="quiet_text">Put together here, not drawn by a model</p>'
+    rows = [line.split(': ', 1) for line in describe_settings(settings | {'prompt': '-'}).splitlines()[1:]]
+    words = html.escape(str(settings.get('prompt') or ''))
+    return (f'<p class="made_with" title="{words}">{words}</p>' if words else '') + '<dl class="details">' + ''.join(f'<dt>{html.escape(label)}</dt><dd>{html.escape(value)}</dd>' for label, value in rows) + '</dl>'
+
+
+def works_on_html(path: str | None) -> str:
+    """The picture the tools on the right will change."""
+    if not path or not os.path.exists(path):
+        return '<p class="quiet_text">No picture yet. Make one, or use your own.</p>'
+    with Image.open(path) as image:
+        size = f'{image.width} × {image.height}'
+        return f'<div class="works_on"><img src="{_data_uri(image, 144)}" alt="The chosen picture"><p>Chosen in the middle<br><span>{size}</span></p></div>'
+
+
+# ---------- example pictures ----------
+
+def add_example(examples: list[dict], image: np.ndarray, title: str = '', credit: str = '') -> list[dict]:
+    if len(examples) >= MAX_EXAMPLES:
+        raise StudioError(f'{MAX_EXAMPLES} example pictures are the most. Remove one first.')
+    return [*examples, {'image': image, 'title': title or 'Your picture', 'credit': credit}]
+
+
+def examples_html(examples: list[dict]) -> str:
+    """The strip under the words: what the next picture is guided by."""
+    if not examples:
+        return ''
+    tiles = ''.join(
+        f'<li><img src="{_data_uri(Image.fromarray(x["image"]), 160)}" alt="{html.escape(x["title"])}" title="{html.escape(" - ".join(filter(None, [x["title"], x["credit"]])))}">'
+        f'<button type="button" class="remove" onclick="studio_send(\'example_remove\', {number})" aria-label="Remove example {number + 1}" title="Remove"></button></li>'
+        for number, x in enumerate(examples))
+    text = 'The new picture follows this example' if len(examples) == 1 else f'The new picture mixes these {len(examples)} examples'
+    return f'<p>{text}</p><ul class="examples">{tiles}</ul>'
+
+
+def found_html(found: list[dict]) -> str:
+    """Pictures from the internet to choose from, with who made them."""
+    if not found:
+        return ''
+    tiles = ''.join(
+        f'<li><button type="button" data-link="{html.escape(x["url"])}" onclick="studio_send(\'example_link\', this.dataset.link)" title="Use as an example" '
+        f'aria-label="Use {html.escape(x["title"])} as an example"><img src="{html.escape(x["thumbnail"])}" alt="" loading="lazy" referrerpolicy="no-referrer"></button>'
+        f'<a href="{html.escape(x["page"])}" target="_blank" rel="noopener noreferrer" title="{html.escape(x["title"])}">{html.escape(x["by"])}, {html.escape(x["licence"])}</a></li>' for x in found)
+    return f'<ul class="found">{tiles}</ul>'
+
+
+def page_html(title: str, about: str) -> str:
+    """What a web page is about, to add to the words."""
+    text = '. '.join(filter(None, [title, about]))
+    return (f'<div class="page_text"><p><b>{html.escape(title)}</b> {html.escape(about)}</p>'
+            f'<button type="button" class="tool" data-text="{html.escape(text[:400])}" onclick="studio_words(this.dataset.text, true)">Add this to my words</button></div>') if text else ''
+
+
+def drawn_by_html(model: str) -> str:
+    name = model if model in sentence_models.NAMES else sentence_models.SDXL
+    return f'<button type="button" onclick="studio_tools(\'Settings\')" title="Change the model">Drawn by <b>{html.escape(name)}</b></button>'
+
+
+VIEW_SWITCH = '<div role="group" aria-label="What to show">' + ''.join(
+    f'<button type="button" data-view="{view}" aria-pressed="{str(view == "words").lower()}" onclick="studio_show(\'{view}\')">{name}</button>'
+    for view, name in (('words', 'Words'), ('picture', 'Picture'), ('tools', 'Tools'))) + '</div>'
+
+
 def _data_uri(image: Image.Image, size: int = 1536) -> str:
     image = image.convert('RGB')
     image.thumbnail((size, size))
@@ -860,11 +997,17 @@ def note_html(text: str) -> str:
 def header_html() -> str:
     from modules.translate import LANGUAGES
     data = {'look-samples': {name: look_sample(name) for name in LOOKS}, 'model-notes': {name: note for name, (_, note) in MODEL_CARDS.items()} | sentence_models.NOTES,
-            'speech': {name: speech for name, (_, speech) in LANGUAGES.items()}}
+            'speech': {name: speech for name, (_, speech) in LANGUAGES.items()}, 'groups': {key: actions for key, (_, _, actions) in TOOL_GROUPS.items()}}
     attributes = ' '.join(f'data-{name}="{html.escape(json.dumps(value))}"' for name, value in data.items())
     return (f'<div id="studio_header" {attributes}><span class="wordmark">F<b>ooo</b>cus</span><span>'
             '<button type="button" class="keys" onclick="studio_help()" aria-label="Shortcuts and alerts" title="Shortcuts and alerts"></button>'
             '<button type="button" class="theme" onclick="studio_theme()" aria-label="Switch between light and dark" title="Light or dark"></button></span></div>')
+
+
+def group_html(key: str) -> str:
+    name, about, _ = TOOL_GROUPS[key]
+    return (f'<button type="button" class="group" data-group="{key}" aria-expanded="false" onclick="studio_group_clicked(this.dataset.group)">'
+            f'<b>{name}</b><small>{about}</small></button>')
 
 
 def start_html(samples: str) -> str:

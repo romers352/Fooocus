@@ -1,3 +1,4 @@
+import collections
 import functools
 import html
 import re
@@ -12,6 +13,7 @@ import shared
 import modules.config
 import fooocus_version
 import modules.html
+import modules.internet as internet
 import modules.async_worker as worker
 import modules.constants as constants
 import modules.flags as flags
@@ -28,15 +30,17 @@ import modules.projects as projects
 import modules.sentence_engine as sentence_engine
 import modules.sentence_models as sentence_models
 import modules.translate as translate
+import modules.understanding as understanding
 import args_manager
 import copy
 import launch
 from PIL import Image
+from starlette.middleware import Middleware
 from extras.inpaint_mask import SAMOptions
 
 from modules.sdxl_styles import legal_style_names
 from modules.private_logger import get_current_html_path
-from modules.ui_gradio_extensions import reload_javascript
+from modules.ui_gradio_extensions import CompressText, reload_javascript
 from modules.auth import auth_enabled, check_auth
 from modules.util import is_json
 from modules.studio_queue import Batch, StudioQueue
@@ -134,7 +138,7 @@ if isinstance(args_manager.args.preset, str):
     title += ' ' + args_manager.args.preset
 
 # watching a run takes one of these, so a click still gets through while images are being made
-shared.gradio_root = gr.Blocks(title=title).queue(concurrency_count=8)
+shared.gradio_root = gr.Blocks(title=title, analytics_enabled=False).queue(concurrency_count=8)
 
 with shared.gradio_root:
     inpaint_engine_state = gr.State('empty')
@@ -142,9 +146,17 @@ with shared.gradio_root:
     note = gr.HTML(elem_id='studio_note')
     workspace = gr.Tabs(elem_id='workspace')
     with workspace, gr.Tab(label='Create', id='create'), gr.Row(elem_id='studio', elem_classes='studio_row'):
+        gr.HTML(studio.VIEW_SWITCH, elem_id='view_switch')
         studio_panel = gr.Column(scale=1, elem_id='studio_panel', elem_classes='side_panel')
+        studio_canvas = gr.Column(scale=2, elem_id='studio_canvas', elem_classes='canvas')
+        with gr.Column(scale=1, elem_id='tools_panel', elem_classes='side_panel'):
+            tool_tabs = gr.Tabs(elem_id='tool_tabs')
+            with tool_tabs:
+                tools_tab, settings_tab = gr.Tab(label='Tools'), gr.Tab(label='Settings', elem_id='settings_tab')
+
+        # left: what the next picture shows
         with studio_panel:
-            with gr.Column(elem_classes='section'):
+            with gr.Column(elem_classes='section', elem_id='words_section'):
                 on_create = types.SimpleNamespace(project_id=gr.Textbox(visible=False, elem_id='project_id'))
                 on_create.choice = gr.Dropdown(label='Project', choices=[pages.NO_PROJECT], value=pages.NO_PROJECT, elem_id='project_choice')
                 with gr.Column(visible=False, elem_id='project_tools') as on_create.tools:
@@ -153,41 +165,117 @@ with shared.gradio_root:
                         on_create.follow = gr.Checkbox(label='Carry on from the last picture', value=False, container=False, elem_id='follow',
                                                        info='Keeps surroundings, light and colours')
                         on_create.follow_card = gr.HTML(elem_id='follow_card')
-                prompt = gr.Textbox(show_label=False, label='Prompt', placeholder="Describe the image you want", elem_id='positive_prompt',
+                prompt = gr.Textbox(label='Words', placeholder='Describe your picture in your own words, in any language', elem_id='positive_prompt',
                                     autofocus=True, lines=3)
 
                 default_prompt = modules.config.default_prompt
                 if isinstance(default_prompt, str) and default_prompt != '':
                     shared.gradio_root.load(lambda: default_prompt, outputs=prompt)
 
-                with gr.Row(elem_classes='tools'):
-                    improve_button = gr.Button(value='Improve', size='sm', elem_id='improve_button')
+                with gr.Row(elem_classes='tools', elem_id='word_tools'):
                     surprise_button = gr.Button(value='Surprise me', size='sm', elem_id='surprise_button')
-                    save_prompt_button = gr.Button(value='Save prompt', size='sm', elem_id='save_prompt_button')
-                with gr.Accordion(label='Write or speak in your language', open=False, elem_classes='quiet', elem_id='language_section'):
-                    language = gr.Dropdown(label='Language', choices=list(translate.LANGUAGES), value=None, elem_id='language')
-                    foreign = gr.Textbox(label='Your words', lines=2, elem_id='foreign')
-                    with gr.Row(elem_classes='tools'):
-                        gr.HTML('<button type="button" id="speak" class="tool" onclick="studio_speak()">Speak</button>', elem_id='speak_box')
-                        translate_button = gr.Button(value='Turn into a prompt', size='sm', elem_id='translate_button')
-                    gr.HTML('<p class="quiet_text">Downloads a translator of about 900 MB the first time. Its licence does not allow commercial use. '
-                            'Speaking uses the speech service of your browser.</p>')
-                with gr.Accordion(label='Mix choices into many pictures', open=False, elem_classes='quiet', elem_id='mixer_section'):
-                    choices = gr.Textbox(label='Choices, with a comma between them', lines=1, placeholder='red, blue, green', elem_id='choices')
-                    choices_button = gr.Button(value='Add to the prompt', size='sm', elem_id='choices_button')
-                    mix_view = gr.HTML(studio.mix_html(''), elem_id='mix_view')
-                with gr.Accordion(label='Prompt builder', open=False, elem_classes='quiet'):
-                    builder_groups = [gr.CheckboxGroup(label=name, choices=phrases, elem_classes='chips')
-                                      for name, phrases in studio.BUILDER.items()]
-                    avoid_group = gr.CheckboxGroup(label='Avoid', choices=list(studio.AVOID), elem_classes='chips')
-                with gr.Accordion(label='Saved prompts', open=False, elem_classes='quiet'):
-                    saved_prompts = gr.Dropdown(label='Choose one to use it', choices=[], value=None, elem_id='saved_prompts')
-                    delete_prompt_button = gr.Button(value='Delete this prompt', size='sm', elem_id='delete_prompt_button')
-                with gr.Accordion(label='Several prompts at once', open=False, elem_classes='quiet'):
-                    prompt_queue = gr.Textbox(label='One prompt per line', lines=4,
-                                              info='When filled in, these run one after another instead of the prompt above')
+                    improve_button = gr.Button(value='Improve', size='sm', elem_id='improve_button')
+                    undo_words_button = gr.Button(value='Undo', size='sm', visible=False, elem_id='undo_words')
+                    save_prompt_button = gr.Button(value='Save', size='sm', elem_id='save_prompt_button')
+                words_status = gr.HTML(elem_id='words_status')
+                with gr.Row(elem_id='reading_row'):
+                    understand_words = gr.Checkbox(label='Understand my words', value=True, container=False, elem_id='understand_words')
+                    use_internet = gr.Checkbox(label='Use the internet', value=True, container=False, elem_id='use_internet')
+                example_view = gr.HTML(elem_id='example_view')
+                words_delete, example_link, example_remove = map(pages.command_box, ('words_delete', 'example_link', 'example_remove'))
+                word_tabs = gr.Tabs(elem_id='word_tabs', elem_classes='folded')
+                with word_tabs:
+                    with gr.Tab(label='Saved', id='saved'):
+                        saved_view = gr.HTML(studio.saved_html({'prompts': [], 'recent': []}), elem_id='saved_view')
+                    with gr.Tab(label='Ideas', id='ideas'):
+                        with gr.Row(elem_classes='tools field_row'):
+                            idea_topic = gr.Textbox(show_label=False, container=False, label='Topic for ideas', placeholder='A topic, or empty for today', lines=1, max_lines=1, elem_id='idea_topic')
+                            idea_button = gr.Button(value='Get ideas', size='sm', elem_id='idea_button')
+                        idea_view = gr.HTML(elem_id='idea_view')
+                    with gr.Tab(label='Examples', id='examples'):
+                        with gr.Row(elem_classes='tools field_row'):
+                            example_words = gr.Textbox(show_label=False, container=False, label='Find example pictures, or paste a link', placeholder='Search pictures, or paste a link',
+                                                       lines=1, max_lines=1, elem_id='example_words')
+                            example_button = gr.Button(value='Find', size='sm', elem_id='example_button')
+                        example_upload = gr.UploadButton(label='Add your own picture', file_types=['image'], file_count='multiple', size='sm', elem_id='example_upload')
+                        found_view = gr.HTML(elem_id='found_view')
+                    with gr.Tab(label='More', id='more'):
+                        with gr.Accordion(label='Several prompts at once', open=False, elem_classes='quiet'):
+                            prompt_queue = gr.Textbox(label='One prompt per line', lines=4,
+                                                      info='When filled in, these run one after another instead of the words above')
+                        with gr.Accordion(label='Mix choices into many pictures', open=False, elem_classes='quiet', elem_id='mixer_section'):
+                            choices = gr.Textbox(label='Choices, with a comma between them', lines=1, placeholder='red, blue, green', elem_id='choices')
+                            choices_button = gr.Button(value='Add to the prompt', size='sm', elem_id='choices_button')
+                            mix_view = gr.HTML(studio.mix_html(''), elem_id='mix_view')
+                        with gr.Accordion(label='Prompt builder', open=False, elem_classes='quiet'):
+                            builder_groups = [gr.CheckboxGroup(label=name, choices=phrases, elem_classes='chips')
+                                              for name, phrases in studio.BUILDER.items()]
+                            avoid_group = gr.CheckboxGroup(label='Avoid', choices=list(studio.AVOID), elem_classes='chips')
+                        with gr.Accordion(label='Speak or translate', open=False, elem_classes='quiet', elem_id='language_section'):
+                            language = gr.Dropdown(label='Language', choices=list(translate.LANGUAGES), value=None, elem_id='language')
+                            foreign = gr.Textbox(label='Your words', lines=2, elem_id='foreign')
+                            with gr.Row(elem_classes='tools'):
+                                gr.HTML('<button type="button" id="speak" class="tool" onclick="studio_speak()">Speak</button>', elem_id='speak_box')
+                                translate_button = gr.Button(value='Turn into a prompt', size='sm', elem_id='translate_button')
+                            gr.HTML('<p class="quiet_text">Downloads a translator of about 900 MB the first time. Its licence does not allow commercial use. '
+                                    'Speaking uses the speech service of your browser.</p>')
 
-            with gr.Column(elem_classes='section'):
+            with gr.Column(elem_classes='section', elem_id='look_section'):
+                look = gr.Radio(label='Look', choices=list(studio.LOOKS), value=studio.look_name(modules.config.default_styles),
+                                elem_id='look')
+                gr.HTML(f'<button type="button" class="more" aria-expanded="false" onclick="studio_all_looks(this)">All {len(studio.LOOKS)} looks</button>', elem_id='all_looks')
+                own_looks = gr.HTML(elem_id='own_looks')
+                with gr.Row(visible=False, elem_classes='tools') as look_tools:
+                    delete_look_button = gr.Button(value='Delete this look', size='sm', elem_id='delete_look')
+                look_pick, look_chosen = pages.command_box('look_pick'), gr.Textbox(visible=False)
+                with gr.Accordion(label='Compare looks side by side', open=False, elem_classes='quiet', elem_id='compare_section'):
+                    compare_looks = gr.CheckboxGroup(label='One image in each look, all with the same seed', choices=list(studio.LOOKS),
+                                                     elem_id='compare_looks', elem_classes='chips')
+
+            with gr.Column(elem_classes='section', elem_id='shape_section'):
+                size_preset = gr.Radio(label='Shape', choices=studio.size_choices(),
+                                       value=studio.size_name(modules.config.default_aspect_ratio), elem_id='size_preset')
+                image_number = gr.Slider(label='Number of images', minimum=1, maximum=modules.config.default_max_image_number, step=1, value=modules.config.default_image_number)
+                seamless = gr.Checkbox(label='Seamless pattern', value=False, container=False, elem_id='seamless',
+                                       info='Repeats without visible edges, for fabric, wallpaper or games')
+
+        # right: what to do with a picture that is there
+        with tool_tabs, tools_tab:
+            with gr.Column(elem_classes='section', elem_id='tool_section'):
+                tool_on = gr.Radio(label='Work on', choices=[studio.CHOSEN, studio.OWN], value=studio.OWN, elem_id='tool_on', elem_classes='segments')
+                works_on = gr.HTML(visible=False, elem_id='works_on')
+                with gr.Column(elem_id='own_picture') as own_picture:
+                    studio_image = grh.Image(label='Your picture', source='upload', type='numpy', height=160, elem_id='studio_image')
+                    with gr.Accordion(label='Many pictures at once', open=False, elem_classes='quiet', elem_id='batch_section'):
+                        batch_files = gr.File(label='The tool runs on every picture', file_count='multiple',
+                                              file_types=['image'], elem_id='batch_files')
+                    with gr.Accordion(label='Draw a sketch', open=False, elem_classes='quiet', elem_id='sketch_section'):
+                        sketch = grh.Image(label='Sketch', show_label=False, source='canvas', tool='color-sketch', type='numpy', height=280,
+                                           shape=(768, 768), brush_radius=8, elem_id='sketch')
+                        sketch_button = gr.Button(value='Use my sketch', size='sm', elem_id='sketch_button')
+            with gr.Column(elem_id='tool_groups'):  # studio.js opens one group, and the styles put the form right under its name
+                for key in studio.TOOL_GROUPS:
+                    gr.HTML(studio.group_html(key), elem_id=f'group_{key}', elem_classes='group_name')
+                with gr.Column(elem_id='tool_form'):
+                    image_action = gr.Radio(label='What should happen', show_label=False, choices=studio.ACTIONS, value=studio.CHANGE, elem_id='image_action')
+                    change_text = gr.Textbox(label=studio.TOOL_WORDS[studio.CHANGE][0], placeholder=studio.TOOL_WORDS[studio.CHANGE][1], lines=2, elem_id='change_text')
+                    change_ideas = gr.HTML(sentence_models.ideas_html(), elem_id='change_ideas')
+                    image_option = gr.Radio(label='How', choices=studio.option_choices(studio.CHANGE),
+                                            value=studio.option_choices(studio.CHANGE)[0], elem_id='image_option', elem_classes='segments')
+                    add_files = gr.File(label='Pictures to add', file_count='multiple', file_types=['image'], visible=False, elem_id='add_files')
+                    tool_go = gr.Button(value=studio.TOOL_BUTTONS[studio.CHANGE], elem_id='tool_go')
+                    image_hint = gr.Markdown(studio.action_hint(studio.CHANGE, FIRST_MODEL), elem_id='image_hint')
+                with gr.Column(elem_id='new_tools'):
+                    use_example_button = gr.Button(value='Use as an example on the left', size='sm', elem_id='use_example')
+                    describe_quick_button = gr.Button(value='Describe it in words', size='sm', elem_id='describe_quick_button')
+                with gr.Column(elem_id='cut_tools'):
+                    cut_out_button = gr.Button(value='Remove background', size='sm', elem_id='cut_out_button')
+        with studio_canvas, gr.Column(visible=False, elem_id='paint_area') as paint_area:
+            inpaint_input_image = grh.Image(label='Paint over the part to change', source='upload', type='numpy', tool='sketch', height=560, brush_color="#FFFFFF", elem_id='inpaint_canvas')
+            gr.Button(value='Continue in Tools', elem_id='paint_next').click(None, _js="() => studio_show('tools')", queue=False)  # only on a phone, where the tools are another view
+
+        with tool_tabs, settings_tab:
+            with gr.Column(elem_classes='section', elem_id='model_choice'):
                 model_choice = gr.Radio(label='Model', choices=[*sentence_models.NAMES, sentence_models.SDXL], value=sentence_models.SDXL if FIRST_IS_SDXL else FIRST_MODEL, elem_id='engine')
                 engine_info = gr.HTML(sentence_models.info_html(FIRST_MODEL, ''), visible=not FIRST_IS_SDXL, elem_id='engine_info')
                 last_sdxl = gr.Textbox(visible=False, value=modules.config.default_base_model_name)
@@ -202,56 +290,18 @@ with shared.gradio_root:
                         earlier_models = gr.Dropdown(label='Added earlier', choices=[], value=None, visible=False, elem_id='earlier_models')
                         model_link_button = gr.Button(value='Add model', size='sm', elem_id='model_link_button')
                         model_status = gr.HTML(elem_id='model_status')
-
-            with gr.Column(elem_classes='section'):
-                look = gr.Radio(label='Look', choices=list(studio.LOOKS), value=studio.look_name(modules.config.default_styles),
-                                elem_id='look')
-                own_looks = gr.HTML(elem_id='own_looks')
-                with gr.Row(visible=False, elem_classes='tools') as look_tools:
-                    delete_look_button = gr.Button(value='Delete this look', size='sm', elem_id='delete_look')
-                look_pick, look_chosen = pages.command_box('look_pick'), gr.Textbox(visible=False)
-                with gr.Accordion(label='Compare looks side by side', open=False, elem_classes='quiet'):
-                    compare_looks = gr.CheckboxGroup(label='One image in each look, all with the same seed', choices=list(studio.LOOKS),
-                                                     elem_id='compare_looks', elem_classes='chips')
-
-            with gr.Column(elem_classes='section'):
-                studio_image = grh.Image(label='Start from an image (optional)', source='upload', type='numpy', height=200,
-                                         elem_id='studio_image')
-                with gr.Column(visible=False, elem_id='studio_actions') as studio_actions:
-                    image_action = gr.Radio(label='What should happen with it', choices=studio.ACTIONS,
-                                            value=studio.VARIATIONS, elem_id='image_action')
-                    with gr.Column(visible=False, elem_id='change_box') as change_box:
-                        change_text = gr.Textbox(label='What should change?', placeholder='Make the jacket red', lines=2, elem_id='change_text')
-                        gr.HTML(sentence_models.ideas_html())
-                    image_option = gr.Radio(label='How', choices=studio.option_choices(studio.VARIATIONS),
-                                            value=studio.option_choices(studio.VARIATIONS)[0], elem_id='image_option', elem_classes='segments')
-                    image_hint = gr.Markdown(studio.action_hint(studio.VARIATIONS, FIRST_MODEL), elem_id='image_hint')
-                    with gr.Row(elem_classes='tools'):
-                        describe_quick_button = gr.Button(value='Describe as prompt', size='sm', elem_id='describe_quick_button')
-                        cut_out_button = gr.Button(value='Remove background', size='sm', elem_id='cut_out_button')
-                with gr.Accordion(label='Many images at once', open=False, elem_classes='quiet', elem_id='batch_section') as batch_section:
-                    batch_files = gr.File(label='Runs the chosen action on every image', file_count='multiple',
-                                          file_types=['image'], elem_id='batch_files')
-                with gr.Accordion(label='Draw a sketch', open=False, elem_classes='quiet', elem_id='sketch_section'):
-                    sketch = grh.Image(label='Sketch', show_label=False, source='canvas', tool='color-sketch', type='numpy', height=300,
-                                       shape=(768, 768), brush_radius=8, elem_id='sketch')
-                    sketch_button = gr.Button(value='Use my sketch', size='sm', elem_id='sketch_button')
-
-            with gr.Column(elem_classes='section'):
-                size_preset = gr.Radio(label='Shape', choices=studio.size_choices(),
-                                       value=studio.size_name(modules.config.default_aspect_ratio), elem_id='size_preset')
-                seamless = gr.Checkbox(label='Seamless pattern', value=False, container=False, elem_id='seamless',
-                                       info='Repeats without visible edges, for fabric, wallpaper or games')
                 performance_selection = gr.Radio(label='Speed or quality',
                                                  choices=flags.Performance.values(),
                                                  value=modules.config.default_performance, visible=FIRST_IS_SDXL,
                                                  elem_id='performance', elem_classes=['performance_selection', 'segments'])
-                image_number = gr.Slider(label='Number of images', minimum=1, maximum=modules.config.default_max_image_number, step=1, value=modules.config.default_image_number)
-
+            expert = gr.Accordion(label='Expert settings', open=False, elem_classes='quiet', elem_id='expert')
+        with expert:
+            gr.HTML('<p class="quiet_text">Everything of the original Fooocus. The tools do most of this for you.</p>')
+            settings_place = gr.Column()
+            advanced_checkbox = gr.Checkbox(label='Settings', value=True, visible=False)  # only because Fooocus' own loader sets it
             with gr.Row(elem_classes='advanced_check_row'):
                 input_image_checkbox = gr.Checkbox(label='All image tools', value=modules.config.default_image_prompt_checkbox, container=False, elem_classes='min_check')
                 enhance_checkbox = gr.Checkbox(label='Enhance', value=modules.config.default_enhance_checkbox, visible=FIRST_IS_SDXL, container=False, elem_classes='min_check')
-                advanced_checkbox = gr.Checkbox(label='Settings', value=modules.config.default_advanced_checkbox, container=False, elem_classes='min_check')
             with gr.Row(visible=modules.config.default_image_prompt_checkbox, elem_id='image_tools') as image_input_panel:
                 with gr.Tabs(selected=modules.config.default_selected_image_input_tab_id) as image_input_tabs:
                     with gr.Tab(label='Upscale or Variation', id='uov_tab') as uov_tab:
@@ -307,7 +357,7 @@ with shared.gradio_root:
                     with gr.Tab(label='Inpaint or Outpaint', id='inpaint_tab') as inpaint_tab:
                         with gr.Row():
                             with gr.Column():
-                                inpaint_input_image = grh.Image(label='Image', source='upload', type='numpy', tool='sketch', height=500, brush_color="#FFFFFF", elem_id='inpaint_canvas', show_label=False)
+                                gr.HTML('<p class="quiet_text">Add and paint your picture in the middle</p>')
                                 inpaint_advanced_masking_checkbox = gr.Checkbox(label='Enable Advanced Masking Features', value=modules.config.default_inpaint_advanced_masking_checkbox)
                                 inpaint_mode = gr.Dropdown(choices=modules.flags.inpaint_options, value=modules.config.default_inpaint_method, label='Method')
                                 inpaint_additional_prompt = gr.Textbox(placeholder="Describe what you want to inpaint.", elem_id='inpaint_additional_prompt', label='Inpaint Additional Prompt', visible=False)
@@ -604,7 +654,7 @@ with shared.gradio_root:
             enhance_checkbox.change(lambda x: gr.update(visible=x), inputs=enhance_checkbox,
                                         outputs=enhance_input_panel, queue=False, show_progress=False, _js=switch_js)
 
-        with studio_panel, gr.Column(visible=modules.config.default_advanced_checkbox) as advanced_column:
+        with settings_place:
             with gr.Tab(label='Settings'):
                 if not args_manager.args.disable_preset_selection:
                     preset_selection = gr.Dropdown(label='Preset',
@@ -930,6 +980,7 @@ with shared.gradio_root:
 
         with studio_panel:
             with gr.Row(elem_id='generate_bar'):
+                drawn_by = gr.HTML(studio.drawn_by_html(FIRST_MODEL), elem_id='drawn_by')
                 generate_button = gr.Button(label="Generate", value="Generate", elem_classes='type_row', elem_id='generate_button', visible=True)
                 reset_button = gr.Button(label="Reconnect", value="Reconnect", elem_classes='type_row', elem_id='reset_button', visible=False)
                 load_parameter_button = gr.Button(label="Load Parameters", value="Load Parameters", elem_classes='type_row', elem_id='load_parameter_button', visible=False)
@@ -939,7 +990,7 @@ with shared.gradio_root:
                 stop_button.click(runner.stop, queue=False, show_progress=False, _js='cancelGenerateForever')
                 skip_button.click(runner.skip, queue=False, show_progress=False)
 
-        with gr.Column(scale=2, elem_id='studio_canvas', elem_classes='canvas'):
+        with studio_canvas:
             start_view = gr.HTML(studio.start_html('file=sdxl_styles/samples/'), elem_id='start_view')
             with gr.Row():
                 progress_window = grh.Image(label='Preview', show_label=True, visible=False, height=768,
@@ -950,34 +1001,37 @@ with shared.gradio_root:
                                     elem_id='progress-bar', elem_classes='progress-bar')
             queue_list = gr.HTML(visible=False, elem_id='queue_list')
             queue_command, run_started = pages.command_box('queue_command'), gr.Textbox(visible=False, elem_id='run_started')
-            gallery = gr.Gallery(label='Gallery', show_label=False, object_fit='contain', visible=True, height=768,
-                                 elem_classes=['resizable_area', 'main_view', 'final_gallery', 'image_gallery'],
-                                 elem_id='final_gallery')
+            gallery = gr.Gallery(label='Gallery', show_label=False, object_fit='contain', visible=True, height=768, preview=True,
+                                 elem_classes=['main_view', 'final_gallery', 'image_gallery'], elem_id='final_gallery')
+            compare_view = gr.HTML(visible=False, elem_id='compare_view')
             with gr.Column(elem_id='result_tools'):
                 with gr.Row(elem_id='change_bar'):
                     quick_text = gr.Textbox(show_label=False, container=False, label='Change this picture with words', lines=1, max_lines=1, elem_id='quick_text',
                                             placeholder='Change this picture: make it evening, remove the car, ...')
                     quick_button = gr.Button(value='Change it', size='sm', elem_id='quick_change')
-                with gr.Row(elem_id='result_actions', elem_classes='tools'):
-                    # text, id, action to choose, start right away
-                    result_buttons = [(gr.Button(value=text, size='sm', elem_id=elem_id), action, start) for text, elem_id, action, start in [
-                        ('Upscale', 'result_upscale', studio.UPSCALE, True), ('More like this', 'result_vary', studio.VARIATIONS, True),
-                        ('Fix face and hands', 'result_fix', studio.FIX, True), ('Extend', 'result_extend', studio.EXTEND, True),
-                        ('Edit part of it', 'result_edit', studio.EDIT, False), ('Erase something', 'result_erase', studio.ERASE, False),
-                        ('New background', 'result_background', studio.BACKGROUND, False), ('Use as input image', 'result_input', None, False)]]
-                    result_editor_button = gr.Button(value='Photo editor', size='sm', elem_id='result_editor')
-                    result_compare_button = gr.Button(value='Compare before and after', size='sm', elem_id='result_compare')
+                with gr.Row(elem_id='quick_actions', elem_classes='tools'):
+                    result_compare_button = gr.Button(value='Before and after', size='sm', elem_id='result_compare')
                     result_favourite_button = gr.Button(value='Favourite', size='sm', elem_id='result_favourite')
-                    result_look_button = gr.Button(value='Save as my look', size='sm', elem_id='result_look')
-                    result_tiled_button = gr.Button(value='See it repeated', size='sm', elem_id='result_tiled')
-                    result_follow_button = gr.Button(value='Continue from this', size='sm', elem_id='result_follow')
-                    result_project_button = gr.Button(value='Add to project', size='sm', elem_id='result_project')
-                with gr.Row(visible=False, elem_classes='tools', elem_id='look_form') as look_form:
-                    look_name = gr.Textbox(label='Name of your look', show_label=False, container=False, placeholder='Name of your look', lines=1, max_lines=1, elem_id='look_name')
-                    look_save_button = gr.Button(value='Save look', size='sm', elem_id='look_save')
+                    result_editor_button = gr.Button(value='Photo editor', size='sm', elem_id='result_editor')
+                    result_reuse_button = gr.Button(value='Use its settings', size='sm', elem_id='result_reuse')
+                    gr.HTML('<button type="button" id="result_more" class="tool" aria-expanded="false" aria-controls="result_section" onclick="studio_more(this)">More</button>')
+                with gr.Column(elem_id='result_section'):
+                    with gr.Row(elem_classes='tools', elem_id='result_actions'):
+                        result_tiled_button = gr.Button(value='See it repeated', size='sm', elem_id='result_tiled')
+                        result_look_button = gr.Button(value='Save as my look', size='sm', elem_id='result_look')
+                        result_follow_button = gr.Button(value='Continue from this', size='sm', elem_id='result_follow')
+                        result_project_button = gr.Button(value='Add to project', size='sm', elem_id='result_project')
+                    with gr.Row(visible=False, elem_classes='tools', elem_id='look_form') as look_form:
+                        look_name = gr.Textbox(label='Name of your look', show_label=False, container=False, placeholder='Name of your look', lines=1, max_lines=1, elem_id='look_name')
+                        look_save_button = gr.Button(value='Save look', size='sm', elem_id='look_save')
+                    result_details = gr.HTML(elem_id='result_details')
                 result_files = gr.File(label='Ready to download', visible=False, elem_id='result_files')
-                result_details = gr.Textbox(label='Click an image to choose it for these buttons', lines=2, interactive=False, elem_id='result_details')
-            compare_view = gr.HTML(visible=False, elem_id='compare_view')
+            with gr.Column(visible=False, elem_id='understood') as understood_card:
+                understood_view = gr.HTML(elem_id='understood_view')
+                understood_text = gr.Textbox(label='What the picture is made from', lines=3, elem_id='understood_text')
+                with gr.Row(elem_classes='tools'):
+                    draw_this_button = gr.Button(value='Draw this text', size='sm', elem_id='draw_this')
+                    gr.HTML('<p class="quiet_text">Something wrong? Correct the text, then draw it exactly as it says.</p>')
 
         with workspace, gr.Tab(label='Projects', id='projects') as projects_tab:
             on_projects = pages.projects_page()
@@ -991,12 +1045,9 @@ with shared.gradio_root:
                 history_search = gr.Textbox(show_label=False, container=False, label='Search', placeholder='Search prompts, styles or dates', elem_id='history_search')
                 history_album = gr.Dropdown(show_label=False, container=False, label='Album', choices=[studio.ALL_PICTURES], value=studio.ALL_PICTURES, elem_id='history_album')
                 history_favourites = gr.Checkbox(label='Favourites only', value=False, container=False, elem_id='history_favourites')
-                history_newer_button = gr.Button(value='Newer', size='sm', elem_id='history_newer')
-                history_position = gr.Markdown('', elem_id='history_position')
-                history_older_button = gr.Button(value='Older', size='sm', elem_id='history_older')
                 gr.HTML('<button type="button" id="history_select" class="tool" aria-pressed="false" onclick="history_selecting()">Select</button>', elem_id='history_select_box')
-                history_zip_button = gr.Button(value='Download all as ZIP', size='sm', elem_id='history_zip')
-                history_sheet_button = gr.Button(value='Make contact sheet', size='sm', elem_id='history_sheet')
+                history_zip_button = gr.Button(value='Download all', size='sm', elem_id='history_zip')
+                history_sheet_button = gr.Button(value='Contact sheet', size='sm', elem_id='history_sheet')
             with gr.Row(elem_id='history_bulk', elem_classes='tools'):
                 gr.HTML('<span id="marked_count" aria-live="polite">Click the pictures you want</span>', elem_id='marked_box')
                 album_name = gr.Dropdown(show_label=False, container=False, label='Album', choices=[], value=None, allow_custom_value=True, elem_id='album_name')
@@ -1018,17 +1069,20 @@ with shared.gradio_root:
                         history_note = gr.Textbox(label='Note', lines=2, placeholder='Your own words, you can search for them', elem_id='history_note')
                         with gr.Row(elem_classes='tools'):
                             history_reuse_button = gr.Button(value='Reuse settings', size='sm', elem_id='history_reuse')
-                            history_input_button = gr.Button(value='Use as input image', size='sm', elem_id='history_input')
+                            history_input_button = gr.Button(value='Use in Create', size='sm', elem_id='history_input')
                             history_change_button = gr.Button(value='Change it with words', size='sm', elem_id='history_change')
                             history_editor_button = gr.Button(value='Photo editor', size='sm', elem_id='history_editor')
                             history_favourite_button = gr.Button(value='Favourite', size='sm', elem_id='history_favourite')
                             history_delete_button = gr.Button(value='Delete', size='sm', elem_id='history_delete')
                     history_undo_button = gr.Button(value='Undo delete', size='sm', visible=False, elem_id='history_undo')
+            with gr.Row(elem_id='history_pages', elem_classes='tools'):
+                history_newer_button = gr.Button(value='Newer', size='sm', elem_id='history_newer')
+                history_position = gr.Markdown('', elem_id='history_position')
+                history_older_button = gr.Button(value='Older', size='sm', elem_id='history_older')
 
         state_is_generating = gr.State(False)
         results_state = gr.State([])
         source_state = gr.State({})  # result -> the image it was made from
-        selected_state = gr.State(0)
 
         load_data_outputs = [advanced_checkbox, image_number, prompt, negative_prompt, style_selections,
                              performance_selection, overwrite_step, overwrite_switch, aspect_ratios_selection,
@@ -1090,10 +1144,6 @@ with shared.gradio_root:
                                      ], queue=False, show_progress=False)
 
         output_format.input(lambda x: gr.update(output_format=x), inputs=output_format)
-
-        advanced_checkbox.change(lambda x: gr.update(visible=x), advanced_checkbox, advanced_column,
-                                 queue=False, show_progress=False) \
-            .then(fn=lambda: None, _js='refresh_grid_delayed', queue=False, show_progress=False)
 
         inpaint_mode.change(inpaint_mode_change, inputs=[inpaint_mode, inpaint_engine_state], outputs=[
             inpaint_additional_prompt, outpaint_selections, example_inpaint_prompts,
@@ -1206,11 +1256,15 @@ with shared.gradio_root:
         metadata_import_button.click(trigger_metadata_import, inputs=[metadata_input_image, state_is_generating], outputs=load_data_outputs, queue=False, show_progress=True) \
             .then(style_sorter.sort_styles, inputs=style_selections, outputs=style_selections, queue=False, show_progress=False)
 
-        def result_info(results, selected):
-            if selected >= len(results):
-                return ''
-            settings = studio.saved_settings(results[selected])
-            return studio.describe_settings(settings) if settings else 'Put together here, not drawn by the model'
+        def result_info(path):
+            """Everything on the page that is about the chosen picture: details, what was understood."""
+            if not path:
+                return ['', *understood_parts(None)]
+            return [studio.details_html(studio.saved_settings(path)), *understood_parts(runner.state().understood.get(path))]
+
+        def understood_parts(found):
+            shown = found is not None and bool(found.wish or found.note)
+            return [gr.update(visible=shown), understanding.understood_html(found, pictures=studio.read_library(OUTPUTS)['internet']), found.text if shown else '', found]
 
         project_id, to_create = on_create.project_id, gr.Tabs.update(selected='create')
 
@@ -1220,35 +1274,86 @@ with shared.gradio_root:
         def start_run(jobs, labels, title, project, source=None, finish=None, expand=True, sdxl=None, **more):
             """Puts the jobs in the queue. `sdxl` does what the newer models cannot do. Returns the values for run_started and note."""
             for job in jobs:
-                job[studio_ctrl_index['base_model']] = sentence_models.model_for(lambda name: job[studio_ctrl_index[name]], sdxl, more.get('seamless'))
+                job[studio_ctrl_index['base_model']] = sentence_models.model_for(lambda name: job[studio_ctrl_index[name]], sdxl, more.get('seamless'), more.get('action') in studio_run.TOLD)
+            copies = [list(job) for job in jobs]  # a task takes its job apart
             tasks = studio_run.make_tasks(worker.AsyncTask, studio_ctrl_index, jobs, labels, OUTPUTS, project if expand else None, **more)
+            for task, job in zip(tasks, copies):
+                task.again = (job, source, more) if task.change else None
             last_step = finish and (lambda results: finish(tasks, results))
             models = [task.base_model_name for task in tasks]  # changing the model takes a while, so each one does all its pictures in one go
             in_line = sorted(tasks, key=lambda task: models.index(task.base_model_name))
             started = runner.add(Batch(title[:90], in_line, source, studio_run.finish_in_project(OUTPUTS, project, last_step)))
             return str(runner.number), gr.update() if started else studio.note_html('Added to the queue')
 
+        # what every button that makes pictures reads, after the worker's own inputs
+        Shared = collections.namedtuple('Shared', 'project follow seamless random_seed sdxl understand internet')
+        shared_inputs = [project_id, on_create.follow, seamless, seed_random, last_sdxl, understand_words, use_internet]
+
+        def read_inputs(values):
+            """The worker's inputs with a fresh seed, the shared ones, and the rest."""
+            args, rest = list(values[:len(ctrls)]), values[len(ctrls):]
+            common = Shared(*rest[:len(shared_inputs)])
+            args[studio_ctrl_index['image_seed']] = refresh_seed(common.random_seed, args[studio_ctrl_index['image_seed']])
+            return args, common, rest[len(shared_inputs):]
+
         @pages.show_errors
-        def generate(*args):
-            args, (chosen, follow, pattern, random_seed, action, option, image, files, queue_text, looks, words, sdxl) = list(args[:len(ctrls)]), args[len(ctrls):]
-            index, prompts = studio_ctrl_index, studio.parse_prompt_queue(queue_text)
-            images, failed = studio.load_images([file.name for file in files or []])
-            if failed:
-                gr.Warning(f'Could not read: {", ".join(failed)}')
-            has_image = image is not None or bool(images)
-            if has_image and action == studio.CHANGE:
-                prompts, pattern = [studio.change_prompt(words, option)], False
-            project, raw = current_project(chosen), args[index['prompt']]
+        def generate(*values):
+            """New pictures from the words on the left, guided by the example pictures if there are some."""
+            args, common, (queue_text, looks, examples) = read_inputs(values)
+            index, prompts, images = studio_ctrl_index, studio.parse_prompt_queue(queue_text), [x['image'] for x in examples]
+            project, raw = current_project(common.project), args[index['prompt']]
             if project is None and re.search(r'(?<!\w)@\w', ' '.join(prompts or [raw])):
-                gr.Warning('@Names only work inside a project. Choose one above the prompt.')
-            args[index['image_seed']] = seed = refresh_seed(random_seed, args[index['image_seed']])
-            jobs = studio.build_jobs(args, index, action, option, image, images, prompts, looks)
-            title = ': '.join(filter(None, [action if has_image else None, prompts[0] if prompts else raw])) or 'Without a prompt'
-            result = start_run(jobs, [studio.job_label(job, index, prompts or [raw], looks) for job in jobs], title, project, image if not images else None,
-                           action=action if has_image else None, follow=follow and project is not None, seamless=pattern, sdxl=sdxl)
+                gr.Warning('@Names only work inside a project. Choose one above your words.')
+            action = None if not images else studio.REFERENCE if len(images) == 1 else studio.BLEND
+            jobs = studio.build_jobs(args, index, action, None, images[0] if len(images) == 1 else None, images if len(images) > 1 else [], prompts, looks)
+            result = start_run(jobs, [studio.job_label(job, index, prompts or [raw], looks) for job in jobs], (prompts[0] if prompts else raw) or 'Without words', project,
+                               action=action, follow=common.follow and project is not None, seamless=common.seamless, sdxl=common.sdxl,
+                               understand=common.understand, internet=common.internet)
+            studio.remember_words(OUTPUTS, prompts or [raw])
             if project is not None:
                 projects.change(OUTPUTS, project['id'], lambda p: p.update(settings=studio.settings_from_args(args, index, raw)))
-            return *result, seed
+            return *result, args[index['image_seed']], studio.saved_html(studio.read_library(OUTPUTS))
+
+        def use_tool(values, on, action, option, words, path, image=None, files=(), added=()):
+            """Works on the chosen result or on the user's own pictures. Nothing of it stays for the next new picture."""
+            args, common, _ = read_inputs(values)
+            index, found, about, made_with = studio_ctrl_index, None, '', ''
+            own = on == studio.OWN
+            images, failed = studio.load_images([file.name for file in [*(files or [] if own else []), *(added or [] if studio.takes_more(action, option) else [])]])
+            if failed:
+                gr.Warning(f'Could not read: {", ".join(failed)}')
+            if not own:
+                image, settings = studio.load_image(existing_result(path)), studio.saved_settings(path) or {}
+                found = runner.state().understood.get(path)
+                about = understanding.shows(found, str(settings.get('prompt') or ''))
+                made_with = found.text if found and not found.change else about
+            elif image is None and action in studio.PAINT_ACTIONS:  # it can also be put right into the paint area
+                image = (args[index['inpaint_input_image']] or {}).get('image')
+            if image is None and not images:
+                raise studio.StudioError('Add your picture first.')
+            canvas = args[index['inpaint_input_image']]
+            if action in studio.PAINT_ACTIONS and canvas and canvas['mask'] is not None and image is not None and canvas['mask'].shape[:2] == image.shape[:2]:
+                args[index['inpaint_input_image']] = {'image': image, 'mask': canvas['mask']}  # the page only has a JPEG copy
+            if action == studio.CHANGE:
+                words = studio.change_prompt(words, option)
+            else:
+                words = studio.tool_words(action, words, made_with, args[index['prompt']], own)
+            same = found if words == made_with else None  # the new picture shows the same as this one
+            args[index['prompt']] = words
+            jobs = studio.build_jobs(args, index, action, option, image, images, [], [])
+            result = start_run(jobs, [studio.job_label(job, index, [words], []) for job in jobs], ': '.join(filter(None, [action, words])), current_project(common.project),
+                               None if own and images else image, action=action, seamless=common.seamless and action != studio.CHANGE, sdxl=common.sdxl,
+                               understand=common.understand, internet=common.internet, about=about,
+                               keep=action == studio.CHANGE and option in (None, 'Keep the rest the same'),
+                               own_words=same.words if same and not same.change else None, reading=same)
+            return *result, args[index['image_seed']]
+
+        def existing_result(path):
+            if not path:
+                raise studio.StudioError('Create an image first.')
+            if not os.path.exists(path):
+                raise studio.StudioError('That image file no longer exists.')
+            return path
 
         @when_free
         def describe_member(image):
@@ -1257,14 +1362,18 @@ with shared.gradio_root:
             from extras.interrogate import default_interrogator
             return default_interrogator(image)
 
-        pages.connect_projects(on_projects, on_create, note, workspace, studio_image, editor, describe_member)
+        pages.connect_projects(on_projects, on_create, note, workspace, studio_image, tool_on, editor, describe_member)
+
+        result_path = gr.Textbox(visible=False, elem_id='result_path')  # the chosen picture, empty as long as there is none
+        understood_state = gr.State(None)
+        understood_card_parts = [understood_card, understood_view, understood_text, understood_state]
 
         run_outputs = [progress_html, progress_window, progress_gallery, gallery, generate_button, stop_button, skip_button, queue_list,
-                       results_state, source_state, selected_state, compare_view, result_details, result_files]
+                       *understood_card_parts, results_state, source_state, compare_view, result_details, result_files, result_path, tool_on]
 
         def watch(token):
             """Shows what the runner does. Many changes in a short time become one, which helps slow connections."""
-            seen, preview, shots = None, None, None
+            seen, preview, shots, reading = None, None, None, None
             while True:
                 state = runner.state()
                 if not state.active:
@@ -1276,16 +1385,21 @@ with shared.gradio_root:
                            gr.update(visible=True) if state.preview is preview else gr.update(visible=True, value=state.preview),
                            gr.update() if state.shots == shots else gr.update(visible=bool(state.shots), value=state.shots),
                            gr.update(visible=False), gr.update(value='Add to queue'), gr.update(visible=True), gr.update(visible=True),
-                           gr.update(visible=bool(waiting), value=waiting)] + [gr.update()] * (len(run_outputs) - 8)
-                    preview, shots = state.preview, state.shots
+                           gr.update(visible=bool(waiting), value=waiting),
+                           *([gr.update()] * 4 if state.reading == reading else understood_parts(state.reading))] + [gr.update()] * (len(run_outputs) - 12)
+                    preview, shots, reading = state.preview, state.shots, state.reading
                 time.sleep(0.05)
             shots = [(x, caption) for x, caption in state.shots if not isinstance(x, str) or os.path.exists(x)]
             paths = [x for x, _ in shots if isinstance(x, str)]
+            chosen = paths[0] if paths and not args_manager.args.disable_image_log else ''
+            details, *understood = result_info(paths[0] if paths else None)
+            if not paths and reading is not None:
+                understood = [gr.update()] * 4  # stopped: it can still be corrected and drawn
             # gr.Warning finds no page from inside a generator, so problems take the place of the progress bar until the next run
             yield [gr.update(visible=bool(state.problems), value=studio.problems_html(state.problems)), gr.update(visible=False, value=None), gr.update(visible=False, value=None), gr.update(visible=True, value=shots),
                    gr.update(value='Generate'), gr.update(visible=False), gr.update(visible=False), gr.update(visible=False, value=''),
-                   [] if args_manager.args.disable_image_log else paths, state.sources, 0, gr.update(visible=False), result_info(paths, 0),
-                   gr.update(visible=bool(state.files), value=state.files or None)]
+                   *understood, [] if args_manager.args.disable_image_log else paths, state.sources, gr.update(visible=False), details,
+                   gr.update(visible=bool(state.files), value=state.files or None), chosen, studio.CHOSEN if chosen else gr.update()]
             if args_manager.args.disable_image_log:  # only the copies for the page are kept
                 for path in filter(os.path.exists, paths):
                     os.remove(path)
@@ -1295,13 +1409,19 @@ with shared.gradio_root:
             recent = runner.active or runner.done and time.time() - runner.finished_at < KEEP_RESULTS
             return f'{runner.number}:{time.time()}' if recent else gr.update()
 
-        generate_inputs = ctrls + [project_id, on_create.follow, seamless, seed_random, image_action, image_option, studio_image, batch_files, prompt_queue, compare_looks,
-                                   change_text, last_sdxl]
-        generate_button.click(generate, inputs=generate_inputs,
-                              outputs=[run_started, note, image_seed], show_progress=False) \
+        example_pictures = gr.State([])
+        def light(**more):
+            """The browser leaves out the pictures the pressed button does not use. A painted phone photo would travel with every click."""
+            at = {'pictures': [i for i, x in enumerate(ctrls) if isinstance(x, grh.Image)], 'old': [ctrls.index(input_image_checkbox), ctrls.index(enhance_checkbox)],
+                  'paint': studio_ctrl_index['inpaint_input_image'], 'action': -1, 'on': -1, 'own': -1} | more
+            return f'(...values) => studio_light(values, {json.dumps(at)})'
+
+        generate_button.click(generate, inputs=ctrls + shared_inputs + [prompt_queue, compare_looks, example_pictures], _js=light(),
+                              outputs=[run_started, note, image_seed, saved_view], show_progress=False) \
             .then(None, _js='studio_taken', queue=False)  # without a function, a call to the server could itself be on its way and be dropped
         show_state = dict(fn=lambda model: sentence_models.info_html(model, sentence_engine.state(model) if model in sentence_models.NAMES else ''),
                           inputs=base_model, outputs=engine_info, queue=False, show_progress=False)
+        run_started.change(None, _js='studio_run_started', queue=False)
         run_started.change(watch, inputs=run_started, outputs=run_outputs, show_progress=False) \
             .then(**on_projects.refresh) \
             .then(**show_state) \
@@ -1329,15 +1449,14 @@ with shared.gradio_root:
             """A button that makes pictures from its own form, with the other settings of the Create page."""
             @pages.show_errors
             def wrapped(*values):
-                args, (chosen, random_seed, sdxl, *form) = list(values[:len(ctrls)]), values[len(ctrls):]
-                project = current_project(chosen)
-                args[studio_ctrl_index['image_seed']] = refresh_seed(random_seed, args[studio_ctrl_index['image_seed']])
+                args, common, form = read_inputs(values)
+                project = current_project(common.project)
                 runs, title, options = function(project, *form)
                 plain = {'input_image_checkbox': False, 'overwrite_width': -1, 'overwrite_height': -1}
                 own = args[studio_ctrl_index['negative_prompt']]  # what you never want stays, a maker only adds to it
                 avoid = lambda changes: {'negative_prompt': ', '.join(filter(None, [own, changes['negative_prompt']]))} if 'negative_prompt' in changes else {}
                 jobs = [studio.with_values(args, studio_ctrl_index, plain | changes | avoid(changes)) for _, changes in runs]
-                return *start_run(jobs, [label for label, _ in runs], title, project, sdxl=sdxl, **options), to_create
+                return *start_run(jobs, [label for label, _ in runs], title, project, sdxl=common.sdxl, understand=common.understand, internet=common.internet, **options), to_create
             return wrapped
 
         def design_runs(project, name, subject, headline, line, extra, count):
@@ -1390,50 +1509,94 @@ with shared.gradio_root:
             (on_make.test_go, setting_runs, [on_make.test_prompt, on_make.across, on_make.across_values, on_make.down, on_make.down_values, base_model, last_sdxl]),
             (form.member_draw, member_runs, [form.member_id, form.kind, form.member_name, form.about, form.member_image, form.always])
         ):
-            button.click(maker(function), inputs=ctrls + [project_id, seed_random, last_sdxl] + inputs, outputs=[run_started, note, workspace], show_progress=False) \
+            button.click(maker(function), inputs=ctrls + shared_inputs + inputs, outputs=[run_started, note, workspace], show_progress=False, _js=light()) \
                 .success(**on_projects.refresh)
         make_tab.select(pages.first_view, inputs=[on_make.cards, on_make.template, on_make.title, on_make.line, on_make.extra], outputs=[on_make.cards, on_make.preview],
-                        queue=False, show_progress=False)
+                        queue=False, show_progress=False).then(**on_make.check)
 
-        # Studio: input image and actions
-        def paint_area(action, image):
-            if action in studio.PAINT_ACTIONS and image is not None:
-                return True, gr.Tabs.update(selected='inpaint_tab'), 'inpaint'
-            return False, gr.update(), gr.update()
+        # Studio: the tools on the right
+        def source_changed(on, action, path, classic, classic_tab):
+            paints = action in studio.PAINT_ACTIONS and (on == studio.OWN or bool(path))
+            return gr.update(visible=on == studio.CHOSEN, value=studio.works_on_html(path) if on == studio.CHOSEN else ''), gr.update(visible=on == studio.OWN), \
+                gr.update(visible=paints or classic and classic_tab == 'inpaint')
 
-        def image_changed(image, action, files):
-            return gr.update(visible=image is not None or bool(files)), *paint_area(action, image)
-
-        def action_changed(action, image, option, model):
-            choices = studio.option_choices(action)
+        def action_changed(on, action, option, model):
+            choices, words = studio.option_choices(action), studio.tool_field(action, on == studio.OWN)
             option = option if option in choices else next(iter(choices), None)
-            return gr.update(choices=choices, value=option, visible=len(choices) > 0), \
-                studio.action_hint(action, model, option), gr.update(visible=action == studio.CHANGE), *paint_area(action, image)
+            label, example = words or ('', '')
+            return gr.update(choices=choices, value=option, visible=len(choices) > 0), studio.action_hint(action, model, option), \
+                gr.update(visible=words is not None, label=label, placeholder=example), gr.update(visible=action == studio.CHANGE), studio.TOOL_BUTTONS[action], \
+                gr.update(visible=studio.takes_more(action, option))
 
-        def load_paint_area(action, image):
-            return image if action in studio.PAINT_ACTIONS and image is not None else gr.update()
+        def load_paint_area(action, on, path, image):
+            if action not in studio.PAINT_ACTIONS:
+                return gr.update()
+            return studio.load_image(path) if on == studio.CHOSEN and path and os.path.exists(path) else image if on == studio.OWN else None
 
-        image_events = [
-            studio_image.change(image_changed, inputs=[studio_image, image_action, batch_files],
-                                outputs=[studio_actions, input_image_checkbox, image_input_tabs, current_tab],
-                                queue=False, show_progress=False),
-            image_action.change(action_changed, inputs=[image_action, studio_image, image_option, base_model],
-                                outputs=[image_option, image_hint, change_box, input_image_checkbox, image_input_tabs, current_tab],
-                                queue=False, show_progress=False)
-        ]
-        for event in image_events:
+        source_events = [x.change(action_changed, inputs=[tool_on, image_action, image_option, base_model],
+                                  outputs=[image_option, image_hint, change_text, change_ideas, tool_go, add_files], queue=False, show_progress=False) for x in (image_action, tool_on)]
+        source_events.append(result_path.change(lambda: None, queue=False, show_progress=False))
+        source_events.append(studio_image.change(None, _js=f'(image, files, path) => !image && !files?.length && path ? {studio.CHOSEN!r} : {studio.OWN!r}',  # the picture need not travel
+                                                 inputs=[studio_image, batch_files, result_path], outputs=tool_on, queue=False, show_progress=False))
+        show_source = dict(fn=source_changed, inputs=[tool_on, image_action, result_path, input_image_checkbox, current_tab], outputs=[works_on, own_picture, paint_area],
+                           queue=False, show_progress=False)
+        for event in source_events:
             # Gradio ignores painting on an image that was loaded while the canvas was hidden, so the script waits
-            event.then(load_paint_area, inputs=[image_action, studio_image], outputs=inpaint_input_image,
-                       queue=False, show_progress=False, _js='wait_for_paint_area')
-        batch_files.change(lambda files, image: gr.update(visible=bool(files) or image is not None),
-                           inputs=[batch_files, studio_image], outputs=studio_actions, queue=False, show_progress=False)
+            event.then(**show_source).then(load_paint_area, inputs=[image_action, tool_on, result_path, studio_image], outputs=inpaint_input_image,
+                                           queue=False, show_progress=False, _js='wait_for_paint_area')
+        for x in (input_image_checkbox, current_tab):
+            x.change(**show_source)
 
         def use_sketch(drawing):
             if drawing is None:
                 raise gr.Error('Draw something first.')
-            return drawing, studio.REFERENCE, gr.update(choices=studio.option_choices(studio.REFERENCE), value='Outlines')
+            return drawing, studio.OWN, studio.REFERENCE, gr.update(choices=studio.option_choices(studio.REFERENCE), value='Outlines')
 
-        sketch_button.click(use_sketch, inputs=sketch, outputs=[studio_image, image_action, image_option], queue=False, show_progress=False)
+        # a picture that is put in again does not count as a change of its field, so these also say what to work on
+        sketch_button.click(use_sketch, inputs=sketch, outputs=[studio_image, tool_on, image_action, image_option], queue=False, show_progress=False)
+
+        tool_inputs = [tool_on, image_action, image_option, change_text, result_path, studio_image, batch_files, add_files]
+        tool_outputs = [run_started, note, image_seed]
+
+        @pages.show_errors
+        def tool_clicked(*values):
+            on, action, *form = values[-len(tool_inputs):]
+            return *use_tool(values, on, action, *form), studio.FIX if action in studio.PAINT_ACTIONS else gr.update()  # closes the paint area, so the result can be seen
+
+        first = len(ctrls + shared_inputs)
+        tool_go.click(tool_clicked, inputs=ctrls + shared_inputs + tool_inputs, outputs=tool_outputs + [image_action], show_progress=False,
+                      _js=light(on=first, action=first + 1, own=first + tool_inputs.index(studio_image)))
+        image_action.change(None, _js='studio_group_of', inputs=image_action, queue=False)
+
+        @pages.show_errors
+        def change_result(*values):
+            return *use_tool(values, studio.CHOSEN, studio.CHANGE, None, values[-1], values[-2]), ''
+
+        for event in (quick_button.click, quick_text.submit):
+            event(change_result, inputs=ctrls + shared_inputs + [result_path, quick_text], outputs=tool_outputs + [quick_text], show_progress=False, _js=light())
+
+        @pages.show_errors
+        def draw_this(*values):
+            """The corrected text, exactly as it is. A change is made again from the picture it started with, with the same paint and options."""
+            args, common, (text, found) = read_inputs(values)
+            text, seed = (text or '').strip(), args[studio_ctrl_index['image_seed']]
+            if not text:
+                raise studio.StudioError('Write what the picture should show first.')
+            understanding.draw_exactly(text)
+            image, more = None, {'seamless': common.seamless}
+            if found and found.change:
+                if found.again is None:
+                    raise studio.StudioError('The picture before this change is not here any more. Use "Change it" on a picture instead.')
+                args, image, more = found.again
+                before = args[studio_ctrl_index['prompt']]
+                text = sentence_models.sentences(text, understanding.KEEP if before.endswith(understanding.KEEP) else '')
+                args = [text if isinstance(x, str) and x and x == before else x for x in args]  # painting with SDXL has the words in two places
+            args[studio_ctrl_index['prompt']], args[studio_ctrl_index['image_seed']] = text, seed
+            result = start_run([args], [None], text, current_project(common.project), image, sdxl=common.sdxl,
+                               **more | dict(understand=True, internet=common.internet, cast=found.cast if found else None))
+            return *result, seed
+
+        draw_this_button.click(draw_this, inputs=ctrls + shared_inputs + [understood_text, understood_state], outputs=tool_outputs, show_progress=False, _js=light())
 
         # Studio: looks, shapes and prompt tools
         look.input(studio.look_styles, inputs=look, outputs=style_selections, queue=False, show_progress=False) \
@@ -1445,36 +1608,131 @@ with shared.gradio_root:
         for group in builder_groups:
             group.input(studio.build_prompt, inputs=[prompt] + builder_groups, outputs=prompt, queue=False, show_progress=False)
         avoid_group.input(studio.build_negative_prompt, inputs=[negative_prompt, avoid_group], outputs=negative_prompt, queue=False, show_progress=False)
-        surprise_button.click(studio.surprise_prompt, outputs=prompt, queue=False, show_progress=False)
+
+        made_up = gr.State('')
+
+        def surprise_clicked(words, last):
+            words, last = studio.surprise(words, last)
+            return words, last, studio.look_styles(random.choice(list(studio.LOOKS)))
+
+        surprise_button.click(surprise_clicked, inputs=[prompt, made_up], outputs=[prompt, made_up, style_selections], queue=False, show_progress=False) \
+            .success(None, _js='studio_generate', queue=False)
 
         show_errors = pages.show_errors
 
         def save_prompt_clicked(text):
-            prompts = studio.save_prompt(OUTPUTS, text)
-            return gr.update(choices=prompts, value=None), studio.note_html('Prompt saved')
+            studio.save_prompt(OUTPUTS, text)
+            return studio.saved_html(studio.read_library(OUTPUTS)), gr.Tabs.update(selected='saved'), studio.note_html('Saved, it is in the list below')
 
-        shared.gradio_root.load(lambda: gr.update(choices=studio.read_library(OUTPUTS)['prompts']),
-                                outputs=saved_prompts, queue=False, show_progress=False)
-        save_prompt_button.click(show_errors(save_prompt_clicked), inputs=prompt, outputs=[saved_prompts, note], queue=False, show_progress=False)
-        saved_prompts.input(lambda text: text or gr.update(), inputs=saved_prompts, outputs=prompt, queue=False, show_progress=False)
-        delete_prompt_button.click(show_errors(lambda text: gr.update(choices=studio.delete_prompt(OUTPUTS, text), value=None)),
-                                   inputs=saved_prompts, outputs=saved_prompts, queue=False, show_progress=False)
+        def delete_words(command):
+            studio.delete_prompt(OUTPUTS, pages.said(command))
+            return studio.saved_html(studio.read_library(OUTPUTS))
 
-        def improve(text, seed, model, progress=gr.Progress()):
+        def load_words():
+            library = studio.read_library(OUTPUTS)
+            return studio.saved_html(library), library['understand'], library['internet']
+
+        shared.gradio_root.load(load_words, outputs=[saved_view, understand_words, use_internet], queue=False, show_progress=False)
+        save_prompt_button.click(show_errors(save_prompt_clicked), inputs=prompt, outputs=[saved_view, word_tabs, note], queue=False, show_progress=False) \
+            .success(None, _js='() => { studio_fold(false); }', queue=False)
+        words_delete.change(show_errors(delete_words), inputs=words_delete, outputs=saved_view, queue=False, show_progress=False)
+        for switch, key in ((understand_words, 'understand'), (use_internet, 'internet')):
+            switch.input(lambda on, key=key: studio.change_library(OUTPUTS, lambda library: library.update({key: bool(on)})) and None, inputs=switch, queue=False, show_progress=False)
+
+        # Improve writes the full description into the field. It can take a while, so the page says what happens
+        words_before, words_clicked, words_after = gr.State(''), gr.State(''), gr.State('')
+
+        def improve(text, before, after, model, web, progress=gr.Progress()):
+            text = (text or '').strip()
+            if not text:
+                raise studio.StudioError('Write a few words first.')
             say = lambda percentage, news: progress(percentage / 100, desc=news)
-            if model in sentence_models.NAMES and (text or '').strip():
-                sentence_engine.prepare(model, say)  # can take minutes, and pictures must not wait for it
-            return improve_now(text, int(seed), model, say)
-
-        def improve_with(text, seed, model, say):
             if model in sentence_models.NAMES:
-                return sentence_engine.write(text, seed, model, say)
-            sentence_engine.stop()
-            return studio.improve_prompt(text, seed)
+                say(1, 'Starting ...')
+                sentence_engine.prepare(model, say)  # can take minutes, and pictures must not wait for it
+            own = before if before and text == after else text  # pressed again: another version of the own words, and Undo goes back to them
+            found = improve_now(own, model, web, say)
+            return own, text, found.text, understanding.understood_html(found, pictures=web) if found.facts or found.note else ''
+
+        def improved(now, clicked, after):
+            if (now or '').strip() != clicked:
+                return gr.update(), gr.update(), studio.note_html('You changed your words in the meantime, so they stay as they are')
+            return after, gr.update(visible=True), gr.update()
+
+        def improve_with(text, model, web, say):
+            seed = random.randrange(2 ** 31)  # every press writes something new
+            if model not in sentence_models.NAMES:
+                sentence_engine.stop()
+                return understanding.as_written(studio.improve_prompt(text, seed))
+            write = lambda system, words, length: sentence_engine.write(model, system, words, length, preparing=say, seed=seed, temperature=0.6)
+            return understanding.understand(text, write, internet.look_up_all if web else None, say=lambda news: say(50, news), new=True)
 
         improve_now = when_free(improve_with, second_engine=True)
-        improve_button.click(refresh_seed, inputs=[seed_random, image_seed], outputs=image_seed, queue=False, show_progress=False) \
-            .then(show_errors(improve), inputs=[prompt, image_seed, base_model], outputs=prompt)
+        improve_button.click(show_errors(improve), inputs=[prompt, words_before, words_after, base_model, use_internet], outputs=[words_before, words_clicked, words_after, words_status]) \
+            .success(improved, inputs=[prompt, words_clicked, words_after], outputs=[prompt, undo_words_button, note], queue=False, show_progress=False)
+        undo_words_button.click(lambda text: (text, gr.update(visible=False), ''), inputs=words_before, outputs=[prompt, undo_words_button, words_status], queue=False, show_progress=False)
+
+        # example pictures and ideas from the internet
+        found_pictures = gr.State([])
+
+        def needs_internet(on):
+            if not on:
+                raise studio.StudioError('Turn on "Use the internet" first.')
+
+        def find_examples(text, on, examples):
+            needs_internet(on)
+            text = (text or '').strip()
+            if not text:
+                raise studio.StudioError('Write what to look for, or paste a link.')
+            if not internet.is_link(text):
+                found = internet.find_pictures(text)
+                return studio.found_html(found), found, examples, studio.examples_html(examples), text
+            opened = internet.open_link(text)
+            if opened['picture'] is not None:
+                examples = studio.add_example(examples, opened['picture'], opened['title'] or 'Picture from your link', opened['url'])
+            return studio.page_html(opened['title'], opened['about']), [], examples, studio.examples_html(examples), ''
+
+        def add_found(command, found, on, examples):
+            needs_internet(on)
+            link = pages.said(command)
+            known = next((x for x in found if x['url'] == link), {})
+            examples = studio.add_example(examples, internet.get_picture(link), known.get('title') or 'From the internet', ', '.join(filter(None, [known.get('by'), known.get('licence')])))
+            return examples, studio.examples_html(examples), studio.note_html('Added as an example')
+
+        def add_uploaded(files, examples):
+            images, failed = studio.load_images([file.name for file in files or []])
+            if failed:
+                gr.Warning(f'Could not read: {", ".join(failed)}')
+            for image in images:
+                examples = studio.add_example(examples, image)
+            return examples, studio.examples_html(examples)
+
+        def remove_example(command, examples):
+            gone = pages.said(command)
+            examples = [x for i, x in enumerate(examples) if str(i) != gone]
+            return examples, studio.examples_html(examples)
+
+        def get_ideas(topic, on, model, progress=gr.Progress()):
+            needs_internet(on)
+            progress(0.1, desc='Looking what is popular ...')
+            topic = ' '.join((topic or '').split())
+            notes, write = internet.popular(topic), None
+            if model in sentence_models.NAMES and sentence_engine.ready(model) and not runner.active:
+                progress(0.4, desc='Thinking of pictures ...')
+                write = when_free(lambda system, text, length: sentence_engine.write(model, system, text, length, temperature=0.8, seed=random.randrange(2 ** 31)), second_engine=True)
+            try:
+                return studio.ideas_html(understanding.new_ideas(topic, notes, write))
+            except (sentence_engine.EngineError, gr.Error):  # pictures are being made: the notes alone are ideas too
+                return studio.ideas_html(understanding.new_ideas(topic, notes))
+
+        example_parts = [example_pictures, example_view]
+        for event in (example_button.click, example_words.submit):
+            event(show_errors(find_examples), inputs=[example_words, use_internet, example_pictures], outputs=[found_view, found_pictures, *example_parts, example_words])
+        example_link.change(show_errors(add_found), inputs=[example_link, found_pictures, use_internet, example_pictures], outputs=[*example_parts, note])
+        example_upload.upload(show_errors(add_uploaded), inputs=[example_upload, example_pictures], outputs=example_parts)
+        example_remove.change(remove_example, inputs=[example_remove, example_pictures], outputs=example_parts, queue=False, show_progress=False)
+        for event in (idea_button.click, idea_topic.submit):
+            event(show_errors(get_ideas), inputs=[idea_topic, use_internet, base_model], outputs=idea_view)
 
         def translate_clicked(text, chosen, progress=gr.Progress()):
             english = translate.to_english(text, chosen, progress)
@@ -1497,7 +1755,7 @@ with shared.gradio_root:
 
         def model_changed(model, performance, action, option, last):
             is_sdxl = model not in sentence_models.NAMES
-            return (sentence_models.SDXL if is_sdxl else model, model if is_sdxl else last, studio.model_card(model, performance) if is_sdxl else gr.update(),
+            return (studio.drawn_by_html(model), sentence_models.SDXL if is_sdxl else model, model if is_sdxl else last, studio.model_card(model, performance) if is_sdxl else gr.update(),
                     gr.update(visible=not is_sdxl), studio.action_hint(action, model, option), *[gr.update(visible=is_sdxl)] * 3)
 
         def earlier_choices():
@@ -1530,10 +1788,12 @@ with shared.gradio_root:
         performance_selection.change(lambda model, performance: gr.update() if model in sentence_models.NAMES else studio.model_card(model, performance),
                                      inputs=[base_model, performance_selection], outputs=model_card, queue=False, show_progress=False)
         model_choice.input(lambda name, last: last if name == sentence_models.SDXL else name, inputs=[model_choice, last_sdxl], outputs=base_model, queue=False, show_progress=False)
-        image_option.change(lambda action, model, option: (studio.action_hint(action, model, option), gr.update(open=True) if option == studio.TOGETHER else gr.update()),
-                            inputs=[image_action, base_model, image_option], outputs=[image_hint, batch_section], queue=False, show_progress=False)
+        option_event = image_option.change(lambda action, model, option: (studio.action_hint(action, model, option), gr.update(visible=studio.takes_more(action, option))),
+                                           inputs=[image_action, base_model, image_option], outputs=[image_hint, add_files], queue=False, show_progress=False)
+        for event in (source_events[0], option_event):  # the field for more pictures opens behind the fixed button
+            event.then(None, _js="() => { document.getElementById('add_files')?.scrollIntoView({block: 'nearest'}); }", queue=False)  # braces: newer browsers return something here
         base_model.change(model_changed, inputs=[base_model, performance_selection, image_action, image_option, last_sdxl],
-                          outputs=[model_choice, last_sdxl, model_card, engine_info, image_hint, sdxl_section, performance_selection, enhance_checkbox], queue=False, show_progress=False) \
+                          outputs=[drawn_by, model_choice, last_sdxl, model_card, engine_info, image_hint, sdxl_section, performance_selection, enhance_checkbox], queue=False, show_progress=False) \
             .then(**show_state)
         shared.gradio_root.load(**show_state)
         model_link_button.click(show_errors(add_model), inputs=[model_link, model_key] + lora_models,
@@ -1556,107 +1816,92 @@ with shared.gradio_root:
 
         # Studio: results
         def image_selected(results, evt: gr.SelectData):
-            return evt.index, result_info(results, evt.index)
+            path = results[evt.index] if evt.index < len(results) else ''
+            return path, *result_info(path)
 
-        def selected_result(results, selected):
-            if not results:
-                raise gr.Error('Create an image first.')
-            path = results[selected] if selected < len(results) else results[0]
-            if not os.path.exists(path):
-                raise gr.Error('That image file no longer exists.')
-            return path
-
-        def use_result(action):
-            return lambda results, selected: (studio.load_image(selected_result(results, selected)),
-                                              gr.update() if action is None else action, None)  # None: "Many images at once" would run instead
-
-        def change_result(results, selected, words, *args):
-            """Like Generate, but for the picture above. The form on the left stays as it is."""
-            chosen, _, _, random_seed, *_, sdxl = args[len(ctrls):]
-            image = studio.load_image(selected_result(results, selected))
-            return *generate(*args[:len(ctrls)], chosen, False, False, random_seed, studio.CHANGE, None, image, None, '', [], words, sdxl), ''
-
-        def show_comparison(results, selected, source):
-            path = selected_result(results, selected)
-            if path not in source:
-                raise gr.Error('There is no "before" image. Add an input image, then create.')
+        def show_comparison(path, source):
+            if existing_result(path) not in source:
+                raise studio.StudioError('There is no "before" picture. Change a picture first.')
             return gr.update(visible=True, value=studio.compare_html(source[path], path))
 
-        def show_repeated(results, selected):
-            with Image.open(selected_result(results, selected)) as image:
+        def show_repeated(path):
+            with Image.open(existing_result(path)) as image:
                 return gr.update(visible=True, value=studio.image_html(layers.tiled(image.convert('RGB'), 3)))
 
-        def save_look(results, selected, name):
-            studio.save_look(OUTPUTS, name, selected_result(results, selected))
+        def save_look(path, name):
+            studio.save_look(OUTPUTS, name, existing_result(path))
             return studio.own_looks_html(OUTPUTS), '', gr.update(visible=False), studio.note_html('Look saved, it is next to the built-in ones')
 
-        def add_to_project(results, selected, chosen):
+        def add_to_project(path, chosen):
+            existing_result(path)
             if not chosen:
-                raise studio.StudioError('Choose a project first, above the prompt.')
-            projects.add_pictures(OUTPUTS, chosen, [selected_result(results, selected)])
+                raise studio.StudioError('Choose a project first, above your words.')
+            projects.add_pictures(OUTPUTS, chosen, [path])
             return studio.note_html('Added to the project')
 
-        def follow_result(results, selected, chosen):
-            path = selected_result(results, selected)
-            if not chosen:
-                raise studio.StudioError('Choose a project first, above the prompt.')
-            projects.add_pictures(OUTPUTS, chosen, [path])
+        def follow_result(path, chosen):
+            add_to_project(path, chosen)
             return on_projects.continue_from(chosen, path)
 
-        @show_errors
-        def cut_out_clicked(image, files, chosen):
+        def tool_images(on, path, image, files):
+            """The pictures the tools on the right work on."""
+            if on == studio.CHOSEN:
+                return [studio.load_image(existing_result(path))]
             images, failed = studio.load_images([file.name for file in files or []])
             if failed:
                 gr.Warning(f'Could not read: {", ".join(failed)}')
             images = images or ([image] if image is not None else [])
             if not images:
-                raise studio.StudioError('Add an image first.')
-            return start_run([], [], 'Remove background', current_project(chosen), image if len(images) == 1 else None,
-                         lambda tasks, results: [(studio.save_cut_out(x), 'Without background') for x in images[:studio.MAX_JOBS]])
+                raise studio.StudioError('Add your picture first.')
+            return images
 
-        gallery.select(image_selected, inputs=results_state, outputs=[selected_state, result_details], queue=False, show_progress=False)
-        for button, action, start in result_buttons:
-            event = button.click(use_result(action), inputs=[results_state, selected_state],
-                                 outputs=[studio_image, image_action, batch_files], queue=False, show_progress=False)
-            if start:  # not reached when there is no result to use
-                event.success(lambda: None, _js='studio_generate', queue=False, show_progress=False)
-        for event in (quick_button.click, quick_text.submit):
-            event(show_errors(change_result), inputs=[results_state, selected_state, quick_text] + generate_inputs,
-                  outputs=[run_started, note, image_seed, quick_text], show_progress=False)
-        to_view = "() => { setTimeout(() => document.querySelector('#compare_view .compare, #compare_view .preview')?.scrollIntoView({block: 'center'}), 100); }"
-        result_compare_button.click(show_comparison, inputs=[results_state, selected_state, source_state],
-                                    outputs=compare_view, queue=False, show_progress=False) \
+        @show_errors
+        def cut_out_clicked(chosen, *source):
+            images = tool_images(*source)
+            return start_run([], [], 'Remove background', current_project(chosen), images[0] if len(images) == 1 else None,
+                             lambda tasks, results: [(studio.save_cut_out(x), 'Without background') for x in images[:studio.MAX_JOBS]])
+
+        @show_errors
+        def use_as_example(examples, *source):
+            for image in tool_images(*source):
+                examples = studio.add_example(examples, image)
+            return examples, studio.examples_html(examples), studio.note_html('Added as an example on the left')
+
+        gallery.select(image_selected, inputs=results_state, outputs=[result_path, result_details, *understood_card_parts], queue=False, show_progress=False)
+        tool_source = [tool_on, result_path, studio_image, batch_files]
+        cut_out_button.click(cut_out_clicked, inputs=[project_id] + tool_source, outputs=[run_started, note], show_progress=False)
+        use_example_button.click(use_as_example, inputs=[example_pictures] + tool_source, outputs=[*example_parts, note], queue=False, show_progress=False)
+        to_view = "() => { setTimeout(() => document.querySelector('#compare_view .compare, #compare_view .preview')?.scrollIntoView({block: 'center'}), 100); studio_show('picture'); }"
+        result_compare_button.click(show_errors(show_comparison), inputs=[result_path, source_state], outputs=compare_view, queue=False, show_progress=False) \
             .success(lambda: None, _js=to_view, queue=False, show_progress=False)
-        result_tiled_button.click(show_repeated, inputs=[results_state, selected_state], outputs=compare_view, queue=False, show_progress=False) \
+        result_tiled_button.click(show_errors(show_repeated), inputs=result_path, outputs=compare_view, queue=False, show_progress=False) \
             .success(lambda: None, _js=to_view, queue=False, show_progress=False)
         result_look_button.click(lambda: gr.update(visible=True), outputs=look_form, queue=False, show_progress=False) \
             .then(lambda: None, _js="() => { setTimeout(() => document.querySelector('#look_name textarea, #look_name input').focus(), 100); }", queue=False)
         for event in (look_save_button.click, look_name.submit):
-            event(show_errors(save_look), inputs=[results_state, selected_state, look_name], outputs=[own_looks, look_name, look_form, note], queue=False, show_progress=False)
-        result_project_button.click(show_errors(add_to_project), inputs=[results_state, selected_state, project_id], outputs=note, queue=False, show_progress=False) \
+            event(show_errors(save_look), inputs=[result_path, look_name], outputs=[own_looks, look_name, look_form, note], queue=False, show_progress=False)
+        result_project_button.click(show_errors(add_to_project), inputs=[result_path, project_id], outputs=note, queue=False, show_progress=False) \
             .success(**on_projects.refresh)
-        result_follow_button.click(show_errors(follow_result), inputs=[results_state, selected_state, project_id],
+        result_follow_button.click(show_errors(follow_result), inputs=[result_path, project_id],
                                    outputs=on_projects.refresh['outputs'] + [on_create.follow, workspace, note], queue=False, show_progress=False)
 
         def favourite(path):
             added = studio.toggle_favourite(OUTPUTS, path)
             return studio.note_html('Added to favourites' if added else 'Removed from favourites')
 
-        result_favourite_button.click(show_errors(lambda results, selected: favourite(selected_result(results, selected))),
-                                      inputs=[results_state, selected_state], outputs=note, queue=False, show_progress=False)
-        cut_out_button.click(cut_out_clicked, inputs=[studio_image, batch_files, project_id], outputs=[run_started, note], show_progress=False)
+        result_favourite_button.click(show_errors(lambda path: favourite(existing_result(path))), inputs=result_path, outputs=note, queue=False, show_progress=False)
 
         # Studio: photo editor
         pages.connect_editor(editor, note)
-        editor.input.click(lambda source, *values: (editor.finished_image(source, *values), to_create), inputs=[editor.source] + editor.inputs,
-                           outputs=[studio_image, workspace], queue=False, show_progress=False)
+        editor.input.click(lambda source, *values: (editor.finished_image(source, *values), studio.OWN, to_create), inputs=[editor.source] + editor.inputs,
+                           outputs=[studio_image, tool_on, workspace], queue=False, show_progress=False)
         opened_editor = [editor.image, editor.is_design] + editor.inputs + [workspace]
 
         def to_editor(path, was_design):
             return pages.open_in_editor(editor, path, was_design) + [gr.Tabs.update(selected='editor')]
 
-        result_editor_button.click(lambda results, selected, was_design: to_editor(selected_result(results, selected), was_design),
-                                   inputs=[results_state, selected_state, editor.is_design], outputs=opened_editor, queue=False, show_progress=False)
+        result_editor_button.click(show_errors(lambda path, was_design: to_editor(existing_result(path), was_design)),
+                                   inputs=[result_path, editor.is_design], outputs=opened_editor, queue=False, show_progress=False)
 
         # Studio: history
         history_paths = gr.State([])
@@ -1757,9 +2002,11 @@ with shared.gradio_root:
             .success(lambda: None, _js="() => { if (window.innerWidth < 900) document.getElementById('history_side').scrollIntoView(); }", **quiet)
         history_note.blur(show_errors(lambda path, text: studio.save_note(OUTPUTS, existing(path), text)), inputs=[history_selected, history_note], **quiet)
         history_reuse_button.click(history_reuse, inputs=[history_selected, inpaint_mode], outputs=load_data_outputs + [workspace], **quiet).then(**sort_styles)
-        history_input_button.click(lambda path: (studio.load_image(existing(path)), to_create), inputs=history_selected, outputs=[studio_image, workspace], **quiet)
-        history_change_button.click(lambda path: (studio.load_image(existing(path)), studio.CHANGE, None, to_create), inputs=history_selected,
-                                    outputs=[studio_image, image_action, batch_files, workspace], **quiet).success(lambda: None, _js='studio_ask_change', **quiet)
+        result_reuse_button.click(show_errors(lambda path, mode: history_reuse(existing_result(path), mode)), inputs=[result_path, inpaint_mode], outputs=load_data_outputs + [workspace], **quiet) \
+            .then(**sort_styles).then(None, _js="() => studio_show('words')", **quiet)
+        history_input_button.click(lambda path: (studio.load_image(existing(path)), studio.OWN, to_create), inputs=history_selected, outputs=[studio_image, tool_on, workspace], **quiet)
+        history_change_button.click(lambda path: (studio.load_image(existing(path)), studio.OWN, studio.CHANGE, None, to_create), inputs=history_selected,
+                                    outputs=[studio_image, tool_on, image_action, batch_files, workspace], **quiet).success(lambda: None, _js='studio_ask_change', **quiet)
         history_editor_button.click(lambda path, was_design: to_editor(existing(path), was_design), inputs=[history_selected, editor.is_design], outputs=opened_editor, **quiet)
         history_favourite_button.click(show_errors(lambda path: favourite(existing(path))), inputs=history_selected, outputs=note, **quiet).then(**same_page)
         after_delete = [history_trashed, history_selected, history_picture, history_tools, history_undo_button, note]
@@ -1807,13 +2054,11 @@ with shared.gradio_root:
 
             return describe_prompt, styles
 
-        def describe_quick(modes, img, apply_styles):
-            if img is None:
-                gr.Warning('Add an image first.')
-                return gr.update(), gr.update()
-            return trigger_describe(modes, img, apply_styles)
+        @show_errors
+        def describe_quick(modes, apply_styles, *source):
+            return trigger_describe(modes, tool_images(*source)[0], apply_styles)
 
-        describe_quick_button.click(describe_quick, inputs=[describe_methods, studio_image, describe_apply_styles],
+        describe_quick_button.click(describe_quick, inputs=[describe_methods, describe_apply_styles] + tool_source,
                                     outputs=[prompt, style_selections], show_progress=True, queue=True) \
             .then(fn=style_sorter.sort_styles, inputs=style_selections, outputs=style_selections, queue=False, show_progress=False) \
             .then(lambda: None, _js='()=>{refresh_style_localization();}')
@@ -1855,5 +2100,6 @@ shared.gradio_root.launch(
     share=args_manager.args.share,
     auth=check_auth if (args_manager.args.share or args_manager.args.listen) and auth_enabled else None,
     allowed_paths=[OUTPUTS],
-    blocked_paths=[constants.AUTH_FILENAME]
+    blocked_paths=[constants.AUTH_FILENAME],
+    app_kwargs={'middleware': [Middleware(CompressText, minimum_size=1000, compresslevel=5)]}
 )

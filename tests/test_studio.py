@@ -1,3 +1,4 @@
+import html.parser
 import json
 import os
 import random
@@ -261,7 +262,67 @@ class TestLooksAndPrompts(unittest.TestCase):
         self.assertEqual(studio.build_negative_prompt('my own, blurry, out of focus', []), 'my own')
 
     def test_surprise_varies(self):
-        self.assertGreater(len({studio.surprise_prompt() for _ in range(50)}), 20)
+        self.assertGreater(len({studio.surprise('', '')[0] for _ in range(50)}), 20)
+
+    def test_surprise_keeps_the_own_words(self):
+        words, last = studio.surprise('my red cat, sleeping', '')
+        self.assertTrue(words.startswith('my red cat, sleeping ') and words.endswith(last) and last)
+        for _ in range(20):  # again and again: only what was made up is replaced
+            words, last = studio.surprise(words, last)
+            self.assertEqual(words, f'my red cat, sleeping {last}')
+        words, last = studio.surprise(None, None)
+        self.assertEqual(words, last)
+        again, new = studio.surprise(words, last)
+        self.assertEqual(again, new)  # nothing of the last idea is left in front of it
+
+    def test_tool_words(self):
+        self.assertEqual(studio.tool_words(studio.EDIT, ' a red  hat ', 'cat', 'dog'), 'a red hat')
+        for action in (studio.EDIT, studio.BACKGROUND):  # drawing the whole old text into a small part was what went wrong
+            with self.assertRaises(studio.StudioError):
+                studio.tool_words(action, '  ', 'cat', 'dog')
+        self.assertEqual(studio.tool_words(studio.VARIATIONS, '', 'cat', 'dog'), 'cat')
+        self.assertEqual(studio.tool_words(studio.REFERENCE, None, 'cat', 'dog'), 'dog')
+        self.assertEqual(studio.tool_words(studio.UPSCALE, 'left from another tool', 'cat', 'dog'), 'cat')
+        self.assertEqual(studio.tool_words(studio.UPSCALE, None, None, None), '')
+
+    def test_words_for_an_own_picture(self):  # nobody knows what it was made with
+        for action in studio.ACTIONS:
+            self.assertEqual(studio.tool_field(action, True) is None, action == studio.ERASE, action)
+        for action in (studio.UPSCALE, studio.FIX, studio.EXTEND):
+            self.assertIsNone(studio.tool_field(action, False))
+            self.assertEqual(studio.tool_words(action, 'a boat', '', 'dog', own=True), 'a boat')
+            self.assertEqual(studio.tool_words(action, '', '', 'dog', own=True), '')
+
+    def test_the_chosen_picture_and_added_ones_become_one(self):
+        self.assertEqual([x for x in studio.ACTIONS if studio.takes_more(x, None)], [studio.BLEND])
+        self.assertTrue(studio.takes_more(studio.CHANGE, studio.TOGETHER))
+
+    def test_examples(self):
+        examples, image = [], np.zeros((8, 8, 3), np.uint8)
+        for number in range(studio.MAX_EXAMPLES):
+            before = list(examples)
+            examples = studio.add_example(examples, image, f'<b>{number}</b>', 'A & B')
+            self.assertEqual(len(examples), len(before) + 1)
+        with self.assertRaises(studio.StudioError):
+            studio.add_example(examples, image)
+        page = studio.examples_html(examples)
+        self.assertEqual((page.count('<img'), page.count('<b>'), page.count('alt="&lt;b&gt;1')), (studio.MAX_EXAMPLES, 0, 1))
+        self.assertEqual(studio.examples_html([]), '')
+
+    def test_texts_from_outside_stay_text(self):
+        bad = '"><img src=x onerror=alert(1)>\' );//'
+        found = [{key: bad for key in ('title', 'url', 'thumbnail', 'by', 'licence', 'page')}]
+        library = {'prompts': [bad], 'recent': [bad + '2']}
+        for page in (studio.found_html(found), studio.page_html(bad, bad), studio.ideas_html([bad]), studio.saved_html(library), studio.details_html({'prompt': bad, 'base_model': bad, 'seed': bad}),
+                     studio.drawn_by_html(bad)):
+            attributes = []
+            parser = html.parser.HTMLParser()
+            parser.handle_starttag = lambda tag, found: attributes.extend(found)
+            parser.feed(page)
+            self.assertNotIn('<img src=x', page)
+            self.assertNotIn('onerror', [name for name, _ in attributes])
+        self.assertEqual(studio.page_html('', ''), '')
+        self.assertEqual(studio.found_html([]), '')
 
     def test_size_names(self):
         for name in studio.size_choices():
@@ -399,8 +460,10 @@ class TestHistory(unittest.TestCase):
             studio.trash_output(self.root, os.path.join(self.root, '2026-12-01', 'gone.png'))
 
     def test_saved_prompts(self):
-        self.assertEqual({key: list(value) for key, value in studio.read_library(self.root).items()},
-                         {key: [] for key in ('prompts', 'favourites', 'albums', 'notes', 'looks', 'models', 'language', 'project')})
+        library = studio.read_library(self.root)
+        self.assertEqual((library.pop('understand'), library.pop('internet')), (True, True))
+        self.assertEqual({key: list(value) for key, value in library.items()},
+                         {key: [] for key in ('prompts', 'recent', 'favourites', 'albums', 'notes', 'looks', 'models', 'language', 'project')})
         studio.save_prompt(self.root, ' one ')
         studio.save_prompt(self.root, 'zwei 猫')
         self.assertEqual(studio.save_prompt(self.root, 'one'), ['one', 'zwei 猫'])
@@ -409,6 +472,23 @@ class TestHistory(unittest.TestCase):
         for change in (studio.save_prompt, studio.delete_prompt):
             with self.assertRaises(studio.StudioError):
                 change(self.root, '')
+
+    def test_the_last_used_words(self):
+        studio.remember_words(self.root, ['', None, '  '])
+        self.assertEqual(studio.read_library(self.root)['recent'], [])
+        for i in range(14):
+            studio.remember_words(self.root, [f' words {i} '])
+        studio.remember_words(self.root, ['words 9', 'नेपाल', 'words 9'])
+        self.assertEqual(studio.read_library(self.root)['recent'], ['words 9', 'नेपाल', 'words 13', 'words 12', 'words 11', 'words 10', 'words 8', 'words 7', 'words 6', 'words 5'])
+        studio.save_prompt(self.root, 'नेपाल')
+        page = studio.saved_html(studio.read_library(self.root))
+        self.assertEqual(page.count('>नेपाल<'), 1)  # saved ones are not listed a second time
+        self.assertEqual(page.count('class="remove"'), 1)
+
+    def test_a_switch_that_is_off_stays_off(self):
+        studio.change_library(self.root, lambda library: library.update(internet=False))
+        studio.save_prompt(self.root, 'x')
+        self.assertEqual([studio.read_library(self.root)[x] for x in ('internet', 'understand')], [False, True])
 
     def test_damaged_library_is_kept_and_does_not_stop_the_app(self):
         folder = os.path.join(self.root, 'studio')

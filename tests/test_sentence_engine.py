@@ -176,14 +176,16 @@ class TestDrawing(EngineCase):
     def test_lost_news_do_not_lose_the_picture(self):
         self.assertEqual(engine.draw(plan(), 'silent night', 1).shape, (48, 64, 3))
 
-    def test_text_comes_back_as_one_clean_line(self):
-        self.assertEqual(engine.write('quoted', 1, models.Z_IMAGE), 'A long text.')
-        self.assertEqual(engine.write('sign', 1, models.Z_IMAGE), 'A sign with "Open".')
-        with self.assertRaisesRegex(engine.EngineError, 'No text'):
-            engine.write('nothing', 1, models.Z_IMAGE)
-        for empty in ('', '  \n', None):
-            with self.assertRaisesRegex(engine.EngineError, 'Type a short prompt'):
-                engine.write(empty, 1, models.Z_IMAGE)
+    def test_the_reader_answers_in_the_process_that_draws(self):
+        engine.draw(plan(), 'a', 1)
+        first = engine._process
+        self.assertEqual(engine.write(models.Z_IMAGE, 'Be brief.', 'quoted', 50), '"A  long\n text."')
+        self.assertEqual(engine.write(models.Z_IMAGE, 'Be brief.', 'sign', 50), 'A sign with "Open".')
+        self.assertEqual(engine.write(models.Z_IMAGE, 'Be brief.', 'nothing', 50), '')
+        self.assertIs(engine._process, first)
+        with open(os.path.join(self.data, 'jobs.jsonl')) as file:
+            job = json.loads(file.readlines()[1])
+        self.assertEqual((job['write']['inputs']['system_prompt'], job['write']['inputs']['max_length']), ('Be brief.', 50))
 
 
 class TestStopping(EngineCase):
@@ -195,6 +197,13 @@ class TestStopping(EngineCase):
         self.assertTrue(engine.running())
         self.assertEqual(self.left('input'), [])
         self.assertEqual(engine.draw(plan(), 'a', 1).shape, (48, 64, 3))
+
+    def test_stop_while_it_reads(self):
+        engine.draw(plan(), 'a', 1)
+        begun = time.time()
+        with self.assertRaises(engine.Stopped):
+            engine.write(models.Z_IMAGE, 's', 'slow', 50, stopped=lambda: time.time() > begun + 0.5)
+        self.assertTrue(engine.running())
 
     def test_stop_between_two_pictures_starts_nothing_new(self):
         engine.draw(plan(), 'a', 1)

@@ -66,8 +66,185 @@ function update_studio_cards() {
 
 onAfterUiUpdate(update_studio_cards);
 
+// The place to paint on gets the shape of its picture. A canvas wider than its column would be cut off, and the zoom
+// script would move it at the first touch, which costs the first stroke.
+document.addEventListener("load", (event) => {
+    const box = event.target.tagName === "IMG" && event.target.closest("#inpaint_canvas");
+    if (box) box.style.setProperty("--shape", event.target.naturalWidth / event.target.naturalHeight);
+}, true);
+
+// ---- the three columns: on smaller screens one part at a time ----
+function studio_show(view) {
+    if (view === "picture" && window.innerWidth >= 760) return;  // the picture is always there
+    document.body.dataset.view = view;
+    document.querySelectorAll("#view_switch button").forEach((button) => button.setAttribute("aria-pressed", button.dataset.view === view));
+    window.dispatchEvent(new Event("resize"));  // places to paint on measure themselves again
+}
+
+// A page that opens with the pictures of an earlier run stays on the words.
+let studio_used = false;
+for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { studio_used = true; }, {capture: true, once: true});
+
+function studio_run_started() {
+    if (studio_used) studio_show("picture");
+}
+
+function studio_tools(tab) {
+    [...document.querySelectorAll("#tool_tabs > .tab-nav button")].find((button) => button.textContent.trim() === tab)?.click();
+    studio_show("tools");
+}
+
+function studio_all_looks(button) {
+    const all = button.getAttribute("aria-expanded") !== "true";  // the button keeps it, Gradio rewrites the classes of the looks
+    button.setAttribute("aria-expanded", all);
+    button.textContent = all ? "Fewer looks" : `All ${document.querySelectorAll("#look label").length} looks`;
+}
+
+// What opens must be seen, or the button seems to do nothing. The last one named wins when not all of it fits.
+function studio_into_view(...parts) {
+    for (const part of parts) if (part?.offsetParent) part.scrollIntoView({block: "nearest"});
+}
+
+function studio_more(button) {
+    button.setAttribute("aria-expanded", button.getAttribute("aria-expanded") !== "true");
+    studio_into_view(document.getElementById("result_section"), button);
+}
+
+// ---- the tools on the right: one group is open at a time ----
+let studio_keep_group = false;
+
+function studio_open_group(key) {
+    const groups = document.getElementById("tool_groups");
+    groups.dataset.open = key;
+    groups.querySelectorAll(".group").forEach((button) => button.setAttribute("aria-expanded", button.dataset.group === key));
+}
+
+// The server also chooses tools, for example after "Use my sketch". Then the group that has it opens.
+function studio_group_of(action) {
+    if (studio_keep_group) return void (studio_keep_group = false);
+    const groups = JSON.parse(document.getElementById("studio_header").dataset.groups);
+    studio_open_group(Object.keys(groups).find((key) => groups[key].includes(action)));
+}
+
+function studio_group_clicked(key) {
+    const open = document.getElementById("tool_groups").dataset.open === key ? "" : key;
+    const actions = JSON.parse(document.getElementById("studio_header").dataset.groups)[open] || [];
+    const chosen = label_name(document.querySelector("#image_action label.selected"));
+    studio_open_group(open);
+    if (open) studio_into_view(...["tool_form", "new_tools", "cut_tools", `group_${open}`].map((id) => document.getElementById(id)));
+    if (actions.includes(chosen)) return;
+    if (!actions.length && !STUDIO_PAINTS.includes(chosen)) return;
+    studio_keep_group = true;  // a closed group and "Cut out" have no action of their own, but the place to paint on has to close
+    const next = actions[0] || "Change it with words";
+    [...document.querySelectorAll("#image_action label")].find((label) => label_name(label) === next).querySelector("input").click();
+}
+
+onUiLoaded(() => studio_open_group("change"));
+
+// ---- saved words, ideas, examples and more stay closed until they are asked for ----
+function studio_fold(folded) {
+    document.getElementById("word_tabs").classList.toggle("folded", folded);
+}
+
+document.addEventListener("click", (event) => {
+    const button = event.target.closest?.("#word_tabs > .tab-nav button");
+    if (!button) return;
+    const open = button.classList.contains("selected") && !button.closest(".folded");
+    studio_fold(open);
+}, true);
+
+// ---- a problem stays next to the pressed button until the next click ----
+let studio_pressed = null;
+
+document.addEventListener("click", (event) => {
+    const button = event.target.closest?.("button");
+    if (!button || button.closest(".toast-wrap")) return;
+    document.getElementById("studio_problem")?.remove();
+    studio_pressed = button;
+}, true);
+
+onUiUpdate(() => {
+    for (const toast of document.querySelectorAll(".toast-body.error:not([data-seen])")) {
+        toast.dataset.seen = "yes";
+        const text = toast.querySelector(".toast-text")?.textContent.trim();
+        if (!text || !studio_pressed?.offsetParent) continue;
+        document.getElementById("studio_problem")?.remove();
+        const problem = document.createElement("p");
+        problem.id = "studio_problem";
+        problem.textContent = text;
+        const bar = studio_pressed.closest(".bar, #generate_bar");
+        if (bar) bar.prepend(problem);
+        else if (studio_pressed.id === "tool_go") studio_pressed.before(problem);  // the button stays at the bottom of the screen
+        else (studio_pressed.closest("#change_bar, .tools") || studio_pressed).after(problem);
+        studio_pressed.scrollIntoView({block: "nearest"});
+    }
+});
+
+// ---- big photos are made smaller before they travel ----
+// A phone photo has 12 megapixels. The models work with 1 to 4, and on a home connection it takes a minute each time.
+const STUDIO_LONGEST = 2048, STUDIO_PAINTS = ["Edit part of it", "Erase something"];
+
+async function studio_smaller(file) {
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return file;
+    try {
+        const image = await createImageBitmap(file);
+        const scale = Math.min(1, STUDIO_LONGEST / Math.max(image.width, image.height));
+        if (scale === 1 && file.size < 2000000) return file;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(image.width * scale);
+        canvas.height = Math.round(image.height * scale);
+        const context = canvas.getContext("2d");
+        context.imageSmoothingQuality = "high";
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        const type = file.type === "image/jpeg" ? file.type : "image/webp";  // keeps what is see-through
+        const smaller = await new Promise((resolve) => canvas.toBlob(resolve, type, 0.93));
+        return smaller && (scale < 1 || smaller.size < file.size) ? new File([smaller], file.name, {type: smaller.type}) : file;
+    } catch (error) {
+        return file;  // the server says what is wrong with it
+    }
+}
+
+function studio_catch_photo(event) {
+    const field = event.target.closest?.('[data-testid="image"], #batch_files, #add_files');
+    const files = event.type === "drop" ? event.dataTransfer?.files : event.target.files;
+    if (event.studio_done || !field || field.closest("#editor_image, #layer_image") || !files?.length) return;  // the photo editor works on the original
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    const target = event.target;
+    Promise.all([...files].map(studio_smaller)).then((smaller) => {
+        const data = new DataTransfer();
+        smaller.forEach((file) => data.items.add(file));
+        if (event.type === "change") target.files = data.files;
+        const again = event.type === "drop" ? new DragEvent("drop", {bubbles: true, cancelable: true, dataTransfer: data}) : new Event("change", {bubbles: true});
+        again.studio_done = true;
+        target.dispatchEvent(again);
+    });
+}
+
+for (const type of ["change", "drop"]) document.addEventListener(type, studio_catch_photo, true);
+
+// Leaves out the pictures the pressed button does not use, see light() in webui.py.
+function studio_light(values, at) {
+    const old = at.old.some((i) => values[i]), paints = STUDIO_PAINTS.includes(values[at.action]);
+    for (const i of at.pictures) {
+        if (!old && !(paints && i === at.paint)) values[i] = null;
+    }
+    if (values[at.on] === "The chosen picture") values[at.own] = null;
+    return values;
+}
+
+// Puts words into the field, or adds them to what is there.
+function studio_words(text, add = false) {
+    const box = studio_box("positive_prompt"), before = add ? box.value.trim() : "";
+    box.value = before ? `${before}${/[.!?,;:]$/.test(before) ? "" : ","} ${text}` : text;
+    updateInput(box);
+    studio_show("words");
+    box.focus();
+}
+
 // Start page: choose a look and, for the ideas, a prompt.
 function studio_pick(look, prompt) {
+    studio_show("words");
     const label = [...document.querySelectorAll("#look label")].find((x) => label_name(x) === look);
     label?.querySelector("input").click();
     label?.scrollIntoView({block: "nearest", inline: "center"});
@@ -111,16 +288,18 @@ onUiLoaded(function() {
 
 // Gradio ignores painting on an image that was loaded while the canvas was hidden. Wait until the paint area is
 // visible and the panel has finished widening.
-async function wait_for_paint_area(action, image) {
-    if (["Edit part of it", "Erase something"].includes(action) && image) {
+async function wait_for_paint_area(action, on, path, image) {
+    if (!STUDIO_PAINTS.includes(action)) return [action, on, path, null];  // the picture need not travel
+    if (on === "The chosen picture" ? path : image) {
+        studio_show("picture");
         const pause = () => new Promise((resolve) => setTimeout(resolve, 150));
         for (let attempts = 0; attempts < 20 && !document.querySelector("#inpaint_canvas")?.offsetParent; attempts++) {
             await pause();
         }
-        document.getElementById("image_tools").scrollIntoView();
+        document.getElementById("paint_area").scrollIntoView({block: "center"});
         await pause();
     }
-    return [action, image];
+    return [action, on, path, image];
 }
 
 // ---- buttons inside HTML parts: they write to a hidden text box, and Gradio sends its value to the server ----
@@ -217,6 +396,7 @@ function studio_generate() {
 
 // ---- a run ends, or the connection was lost ----
 function studio_ask_change(tries = 40) {
+    studio_tools("Tools");
     const box = studio_box("change_text");
     if (!box?.offsetParent && tries > 0) return void setTimeout(() => studio_ask_change(tries - 1), 200);  // the server shows the box first
     box?.scrollIntoView({block: "center"});
@@ -230,8 +410,15 @@ onUiUpdate(() => {  // not onAfterUiUpdate: that waits for a quiet moment, and a
     if (stop && !stop.classList.contains("hidden")) studio_was_running = true;
 });
 
+// After a run the first picture is the chosen one, also when another one was open before.
+function studio_first_picture() {
+    const first = document.querySelector("#final_gallery .thumbnails button, #final_gallery .grid-container button");
+    if (first && !first.matches(".thumbnails .selected")) first.click();
+}
+
 function studio_finished() {
     refresh_grid_delayed();
+    studio_first_picture();
     if (document.body.classList.contains("connection_lost")) return;  // the run goes on without this page
     if (!studio_was_running) return;  // the page was opened after the run had ended
     studio_was_running = false;

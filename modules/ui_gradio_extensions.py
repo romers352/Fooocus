@@ -3,6 +3,7 @@
 import os
 import gradio as gr
 import args_manager
+from starlette.middleware.gzip import GZipMiddleware
 
 from modules.localization import localization_js
 
@@ -11,6 +12,14 @@ GradioTemplateResponseOriginal = gr.routes.templates.TemplateResponse
 
 modules_path = os.path.dirname(os.path.realpath(__file__))
 script_path = os.path.dirname(modules_path)
+
+
+class CompressText(GZipMiddleware):
+    """The page itself is 4 MB of text, compressed it is under 1. Pictures and archives are compressed already."""
+
+    async def __call__(self, scope, receive, send):
+        packed = scope.get('path', '').lower().endswith(('.png', '.jpg', '.jpeg', '.webp', '.gif', '.zip', '.pdf', '.woff2'))
+        await (self.app if packed else super().__call__)(scope, receive, send)
 
 
 def webpath(fn):

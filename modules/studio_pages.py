@@ -29,7 +29,7 @@ def show_errors(function):
         try:
             return function(*args, **kwargs)
         except ValueError as e:
-            if isinstance(e, studio.StudioError) or type(e).__module__ == 'modules.model_links':
+            if isinstance(e, studio.StudioError) or type(e).__module__ in ('modules.model_links', 'modules.internet'):
                 raise gr.Error(str(e))
             raise
     return wrapped
@@ -95,7 +95,7 @@ def projects_page() -> types.SimpleNamespace:
                 with gr.Row(elem_classes='tools', visible=False, elem_id='project_tools_row') as ui.picture_tools:
                     ui.picked = gr.HTML(elem_id='project_picked')
                     ui.follow = gr.Button(value='Continue from this', size='sm', elem_id='project_follow')
-                    ui.input = gr.Button(value='Use as input image', size='sm', elem_id='project_input')
+                    ui.input = gr.Button(value='Use in Create', size='sm', elem_id='project_input')
                     ui.cast_from = gr.Button(value='Make a character or place of it', size='sm', elem_id='project_cast_from')
                     ui.editor = gr.Button(value='Photo editor', size='sm', elem_id='project_editor')
                     ui.drop = gr.Button(value='Take out of the project', size='sm', elem_id='project_drop')
@@ -140,7 +140,7 @@ def member_form(root: str, project_id: str | None, member_id: str, image=None) -
             studio.load_image(path) if path else image, gr.update(visible=bool(entry['id'])), projects.cast_html(root, project, entry['id'])]
 
 
-def connect_projects(ui, create, note, workspace, studio_image, editor, describe):
+def connect_projects(ui, create, note, workspace, studio_image, tool_on, editor, describe):
     """`create` holds the parts of a project that are visible on the Create page."""
     root, pid, to_create = modules.config.path_outputs, create.project_id, gr.Tabs.update(selected='create')
     changing = [create.mentions, create.follow_card, ui.cards, ui.cast, ui.gallery, ui.no_pictures, ui.paths, ui.picture_tools, ui.picked_path]
@@ -229,7 +229,7 @@ def connect_projects(ui, create, note, workspace, studio_image, editor, describe
 
     ui.gallery.select(picked, inputs=ui.paths, outputs=[ui.picked_path, ui.picked, ui.picture_tools], **QUIET)
     on(ui.follow.click, continue_from, [pid, ui.picked_path], changing + [create.follow, workspace, note])
-    on(ui.input.click, lambda path: (studio.load_image(existing(path)), to_create), ui.picked_path, [studio_image, workspace])
+    on(ui.input.click, lambda path: (studio.load_image(existing(path)), studio.OWN, to_create), ui.picked_path, [studio_image, tool_on, workspace])
     on(ui.cast_from.click, lambda project_id, path: member_form(root, project_id, 'new', studio.load_image(existing(path))), [pid, ui.picked_path], form) \
         .success(None, _js=to_form)
     on(ui.editor.click, lambda path, was_design: open_in_editor(editor, existing(path), was_design) + [gr.Tabs.update(selected='editor')],
@@ -294,6 +294,7 @@ def make_page() -> types.SimpleNamespace:
                         ui.test_go = gr.Button(value='Make test', elem_classes='go', elem_id='test_go')
         with gr.Column(scale=2, elem_id='make_canvas', elem_classes='canvas'):
             ui.preview = gr.HTML(elem_id='make_preview')
+            ui.shown, ui.open_page = gr.Textbox(visible=False), gr.Textbox(value='Designs', visible=False)  # in the page: what arrived last, not what was drawn last
     connect_make_previews(ui)
     return ui
 
@@ -355,31 +356,45 @@ def test_view(across_values, down, down_values) -> str:
 
 def connect_make_previews(ui):
     """The preview on the right follows the form on the left. Nothing here needs the image model."""
-    words = [ui.title, ui.line, ui.extra]
-    design = dict(fn=design_view, inputs=[ui.template] + words, outputs=ui.preview, **QUIET)
-    ui.design_tab.select(**design)
-    for box in words:
-        box.change(**design)
-    ui.template_pick.change(pick_template, inputs=[ui.template_pick] + words, outputs=[ui.template, ui.cards, ui.extra, ui.preview], **QUIET)
+    views = {ui.design_tab: (design_view, [ui.template, ui.title, ui.line, ui.extra]),
+             ui.product_tab: (product_view, [ui.product_cut, ui.product_shape, ui.product_size, ui.product_lower]),
+             ui.story_tab: (story_view, [ui.story_title, ui.story_text, ui.story_layout]),
+             ui.test_tab: (test_view, [ui.across_values, ui.down, ui.down_values])}
+    pages = {tab.label: view for tab, view in views.items()}
+    forms = [part for _, form in views.values() for part in form]
 
-    place = [ui.product_cut, ui.product_shape, ui.product_size, ui.product_lower]
-    product = dict(fn=product_view, inputs=place, outputs=ui.preview, **QUIET)
-    ui.product_tab.select(**product)
-    ui.product_image.change(cut_product, inputs=ui.product_image, outputs=ui.product_cut, queue=False).then(**product)
-    for control in place[1:]:
-        control.change(**product)
+    def refresh(page, *values):
+        view, form = pages[page]
+        start = forms.index(form[0])
+        mine = values[start:start + len(form)]
+        return view(*mine), repr((page, [id(x) if isinstance(x, np.ndarray) else x for x in mine]))
 
-    story = dict(fn=story_view, inputs=[ui.story_title, ui.story_text, ui.story_layout], outputs=ui.preview, **QUIET)
-    ui.story_tab.select(**story)
-    ui.story_layout.change(**story)
-    ui.story_title.blur(**story)
-    ui.story_text.blur(**story)
+    def outdated(shown, page, *values):
+        # a slow preview can arrive after a newer one, even after another page was opened, and replace it
+        page_view, now = refresh(page, *values)
+        return (gr.update(), gr.update()) if shown == now else (page_view, now)
 
-    test = dict(fn=test_view, inputs=[ui.across_values, ui.down, ui.down_values], outputs=ui.preview, **QUIET)
-    ui.test_tab.select(**test)
+    shown = dict(outputs=[ui.preview, ui.shown], **QUIET)
+    check = ui.check = dict(fn=outdated, inputs=[ui.shown, ui.open_page] + forms, **shown)
+
+    def follows(event, tab):
+        event(lambda *values, page=tab.label: refresh(page, *values), inputs=forms, **shown).then(**check)
+
+    for tab in views:
+        tab.select(None, _js=f'() => {json.dumps(tab.label)}', outputs=ui.open_page, queue=False)  # in the browser, so it is never late
+        follows(tab.select, tab)
+    for box in (ui.title, ui.line, ui.extra):
+        follows(box.change, ui.design_tab)
+    ui.template_pick.change(pick_template, inputs=[ui.template_pick, ui.title, ui.line, ui.extra],
+                            outputs=[ui.template, ui.cards, ui.extra, ui.preview], **QUIET).then(**check)
+    follows(ui.product_image.change(cut_product, inputs=ui.product_image, outputs=ui.product_cut, queue=False).then, ui.product_tab)
+    for event in (ui.product_shape.change, ui.product_size.change, ui.product_lower.change):
+        follows(event, ui.product_tab)
+    for event in (ui.story_layout.change, ui.story_title.blur, ui.story_text.blur):
+        follows(event, ui.story_tab)
     for axis, values in ((ui.across, ui.across_values), (ui.down, ui.down_values)):
-        axis.input(axis_values, inputs=axis, outputs=values, **QUIET).then(**test)
-        values.input(**test)
+        follows(axis.input(axis_values, inputs=axis, outputs=values, **QUIET).then, ui.test_tab)
+        follows(values.input, ui.test_tab)
 
 
 # ---------- photo editor ----------
@@ -442,7 +457,7 @@ def editor_page() -> types.SimpleNamespace:
                     others.append(tab)
                     gr.HTML(_layer_form(), elem_id='layer_panel')
                     with gr.Column(elem_classes='no_refresh'):
-                        ui.layer_image = grh.Image(label='Add a picture or logo', source='upload', type='pil', image_mode='RGBA', height=110, elem_id='layer_image')
+                        ui.layer_image = grh.Image(label='Add a picture or logo', source='upload', type='pil', image_mode='RGBA', height=140, elem_id='layer_image')
                         ui.layer_cut = gr.Checkbox(label='Remove its background first', value=False, container=False, elem_id='layer_cut')
                     s['layers'] = gr.Textbox(value='', visible=False, elem_id='editor_layers')
                 with gr.Tab(label='Frame') as tab:
@@ -472,7 +487,7 @@ def editor_page() -> types.SimpleNamespace:
             with gr.Row(elem_classes='tools', elem_id='editor_tools'):
                 ui.original = gr.Checkbox(label='Show original', value=False, container=False, elem_id='editor_original')
                 ui.reset = gr.Button(value='Reset everything', size='sm', elem_id='editor_reset')
-                ui.input = gr.Button(value='Use as input image', size='sm', elem_id='editor_input')
+                ui.input = gr.Button(value='Use in Create', size='sm', elem_id='editor_input')
                 ui.refresh = gr.Button(value='Refresh', visible=False, elem_id='editor_refresh')
             ui.file = gr.File(label='Saved image', visible=False, elem_id='editor_file')
     ui.tabs = [ui.crop_tab] + others

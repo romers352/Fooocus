@@ -280,7 +280,7 @@ def _start(model: str, say, stopped):
     global _process, _loaded, _port
     if running() and _loaded == model:
         return
-    say(91, f'Making room for {model} ...')
+    say(2, f'Making room for {model} ...')
     stop()
     _make_room()
     with open(os.path.join(CODE, 'ready'), encoding='utf-8') as file:
@@ -290,7 +290,7 @@ def _start(model: str, say, stopped):
         _port = probe.getsockname()[1]
     for folder in ('input', 'output'):
         os.makedirs(os.path.join(DATA, folder), exist_ok=True)
-    say(92, f'Starting {model} ...')
+    say(3, f'Starting {model}, this takes about a minute ...')
     with open(LOG, 'w', encoding='utf-8') as log:
         # the last option: a repeated job would be answered from memory, with the name of a file that is already gone
         _process = subprocess.Popen([python, os.path.join(CODE, 'main.py'), '--listen', '127.0.0.1', '--port', str(_port), '--base-directory', DATA, '--disable-auto-launch',
@@ -426,18 +426,9 @@ def draw(plan, prompt: str, seed: int, say=lambda done, text, preview: None, sto
         return result
 
 
-def write(idea: str, seed: int, model: str, say=lambda percentage, text: None) -> str:
-    """Turns a short idea, in any language the reader knows, into a full description."""
-    idea, never = (idea or '').strip(), lambda: False
-    if not idea:
-        raise EngineError('Type a short prompt first.')
-    prepare(model, say, never)
+def write(model: str, system: str, text: str, length: int, stopped=lambda: False, preparing=lambda percentage, text: None, **more) -> str:
+    """Lets the text reader answer. It is a language model that knows many languages."""
+    prepare(model, preparing, stopped)
     with _lock:
-        _start(model, say, never)
-        text = _follow(sentence_models.writer(idea, seed), model, lambda done, news, _: say(95, news), never)['text'][0]
-    text = ' '.join(text.split())
-    if text[:1] == text[-1:] == '"' and text.count('"') == 2:  # the whole answer is in quotation marks
-        text = text[1:-1].strip()
-    if not text:
-        raise EngineError('No text came back. Try again.')
-    return text
+        _start(model, preparing, stopped)
+        return _follow(sentence_models.writer(model, system, text, length, **more), model, lambda *_: None, stopped)['text'][0].strip()

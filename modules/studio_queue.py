@@ -9,6 +9,7 @@ import threading
 import time
 import traceback
 import types
+from dataclasses import replace
 
 from modules.studio import StudioError
 
@@ -34,6 +35,7 @@ class StudioQueue:
         self._lock = threading.RLock()
         self.waiting: list[Batch] = []
         self.active = False
+        self.understood = {}  # picture -> what its words were understood as. The tools need it for older pictures too
         self.version = 0  # goes up with every change, so the page knows when to redraw
         self.number, self.finished_at = 0, 0.0  # which run this is, and when it ended
         self._clear()
@@ -44,6 +46,8 @@ class StudioQueue:
         self.progress, self.preview = (1, 'Waiting for task to start ...'), None
         self.done, self.current = [], []  # (path, caption) pairs: finished tasks, and the task that is running
         self.sources, self.files, self.problems = {}, [], []
+        self.reading = None  # the same for the picture that is being made
+        self.understood = {path: replace(found, again=None) for path, found in list(self.understood.items())[-200:]}  # `again` holds pictures, only the last run keeps them
 
     def add(self, batch: Batch) -> bool:
         """Returns True when this started a new run, False when the batch waits behind another one."""
@@ -100,7 +104,7 @@ class StudioQueue:
         with self._lock:
             return types.SimpleNamespace(active=self.active, version=self.version, number=self.number, position=self.position, progress=self.progress,
                                          preview=self.preview, shots=self.done + self.current, sources=dict(self.sources), files=list(self.files),
-                                         problems=list(self.problems), title=self.running.title if self.running else '')
+                                         problems=list(self.problems), understood=dict(self.understood), reading=self.reading, title=self.running.title if self.running else '')
 
     def _set(self, **values):
         with self._lock:
@@ -124,6 +128,7 @@ class StudioQueue:
 
     def _run(self, batch: Batch):
         self._reset()
+        self._set(reading=None)
         results = []
         for number, task in enumerate(batch.tasks, start=1):
             with self._lock:
@@ -143,12 +148,19 @@ class StudioQueue:
                     percentage, title, image = product
                     self._set(progress=(percentage, title), preview=self.preview if image is None else image)
                 elif flag == 'results':
-                    self._set(current=[(x, task.label) for x in product])
+                    self._set(current=[(x, task.label) for x in (product[1:][-1:] if getattr(task, 'repairs', False) else product)])
+                elif flag == 'understood':
+                    self._set(reading=product)
                 elif flag == 'finish':
+                    if getattr(task, 'repairs', False) and product:  # the untouched picture comes first, then one for each part that was repaired
+                        if len(product) == 1 and not (batch.stopped or getattr(task, 'last_stop', False) or getattr(task, 'problem', None)):
+                            self._set(problems=self.problems + ['Nothing to repair was found in this picture. Try "Edit part of it" and paint over the spot.'])
+                        product = product[-1:]
                     paths = list(self._sort(product, task))
                     results.append((task, [x for x in paths if isinstance(x, str)]))
                     if batch.source is not None:
                         self.sources |= {x: batch.source for x in paths if isinstance(x, str)}
+                    self.understood |= getattr(task, 'understood', {})
                     self._set(done=self.done + [(x, task.label) for x in paths], current=[])
                     finished = True
                     if getattr(task, 'problem', None):
