@@ -1,553 +1,152 @@
-<div align=center>
-<img src="https://github.com/lllyasviel/Fooocus/assets/19834515/483fb86d-c9a2-4c20-997c-46dafc124f25">
-</div>
+# Fooocus, Studio version
 
-# Fooocus
+Make and change pictures with your own words, in any language. Runs for free on Google Colab, on a computer or a phone.
 
-[>>> Click Here to Install Fooocus <<<](#download)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/romers352/Fooocus/blob/main/fooocus_colab.ipynb)
 
-Fooocus is an image generating software (based on [Gradio](https://www.gradio.app/) <a href='https://github.com/gradio-app/gradio'><img src='https://img.shields.io/github/stars/gradio-app/gradio'></a>).
+![The Create page: words on the left, the picture in the middle, tools on the right](docs/images/create.jpg)
 
-Fooocus presents a rethinking of image generator designs. The software is offline, open source, and free, while at the same time, similar to many online image generators like Midjourney, the manual tweaking is not needed, and users only need to focus on the prompts and images. Fooocus has also simplified the installation: between pressing "download" and generating the first image, the number of needed mouse clicks is strictly limited to less than 3. Minimal GPU memory requirement is 4GB (Nvidia).
+This is an independent, modified version of [Fooocus by lllyasviel](https://github.com/lllyasviel/Fooocus). It is not the official project, so please don't report problems of this version there.
 
-**Recently many fake websites exist on Google when you search “fooocus”. Do not trust those – here is the only official source of Fooocus.**
+**What is different from the original**
 
-# Project Status: Limited Long-Term Support (LTS) with Bug Fixes Only
+- Five pages: Create, Projects, Make, Photo editor and History
+- Two more models that understand whole sentences: Z-Image Turbo and FLUX.2 klein. SDXL is still there with every style, tool and LoRA.
+- The app works out what you mean before it draws, and can look things up on the internet
+- You change a picture by telling it what should be different
 
-The Fooocus project, built entirely on the **Stable Diffusion XL** architecture, is now in a state of limited long-term support (LTS) with bug fixes only. As the existing functionalities are considered as nearly free of programmartic issues (Thanks to [mashb1t](https://github.com/mashb1t)'s huge efforts), future updates will focus exclusively on addressing any bugs that may arise. 
+[Start on Colab](#start-it-on-google-colab) · [What you can do](#what-you-can-do) · [Models](#models) · [Your own computer](#on-your-own-computer) · [Privacy](#what-goes-to-the-internet) · [License](#license)
 
-**There are no current plans to migrate to or incorporate newer model architectures.** However, this may change during time with the development of open-source community. For example, if the community converge to one single dominant method for image generation (which may really happen in half or one years given the current status), Fooocus may also migrate to that exact method.
+## Start it on Google Colab
 
-For those interested in utilizing newer models such as **Flux**, we recommend exploring alternative platforms such as [WebUI Forge](https://github.com/lllyasviel/stable-diffusion-webui-forge) (also from us), [ComfyUI/SwarmUI](https://github.com/comfyanonymous/ComfyUI). Additionally, several [excellent forks of Fooocus](https://github.com/lllyasviel/Fooocus?tab=readme-ov-file#forks) are available for experimentation.
+You need a Google account. Nothing is installed on your computer.
 
-Again, recently many fake websites exist on Google when you search “fooocus”. Do **NOT** get Fooocus from those websites – this page is the only official source of Fooocus. We never have any website like such as “fooocus.com”, “fooocus.net”, “fooocus.co”, “fooocus.ai”, “fooocus.org”, “fooocus.pro”, “fooocus.one”. Those websites are ALL FAKE. **They have ABSOLUTLY no relationship to us. Fooocus is a 100% non-commercial offline open-source software.**
+1. Press **Open in Colab** at the top.
+2. In Colab, choose Runtime, "Change runtime type" and a GPU such as T4.
+3. Leave `save_to_drive` ticked to keep your pictures in Google Drive. Without it, Colab deletes them when the session ends.
+4. Leave `new_models` ticked for Z-Image Turbo and FLUX.2 klein. They need 17 GB, once per session.
+5. Run the cell and open the `gradio.live` link that appears at the end.
 
-# Studio (this fork)
+**Keep that link to yourself.** Everyone who has it can use your app and see your pictures. A password is possible, see [UI access](docs/fooocus.md#ui-access-and-authentication).
 
-This fork has a new interface with five pages: Create, Projects, Make, Photo editor and History. It works on a computer and on a phone.
+To update, stop the cell and run it again. Your models and pictures stay.
 
-**Create** has three columns. On the left you make a new picture: your words, the look, the shape and Generate. In the middle you look at it and keep it. On the right you change it, with one group of tools open at a time: Change, Repair, Make bigger, Make a new one from it, Cut out. On a phone you switch between them.
+## What you can do
 
-- 24 looks with pictures, a prompt builder, saved prompts and several prompts at once. "Surprise me" picks an idea and a look and starts right away, "Improve" writes your words out in full, differently every time you press it, and can be undone.
-- Compare looks: one image in each look you tick, all with the same seed
-- Work on the picture you see or on your own: make variations, upscale, fix face and hands, edit part of it, erase something, extend the edges, new background, use as reference, blend images
-- Run one action on many images, draw a sketch and turn it into an image, remove a background, describe an image as a prompt
-- The buttons under a result start the next step from that image
-- Models as cards (all-round, photo, anime and more), or paste a Civitai or Hugging Face link to add your own model or LoRA
-- Write or speak in your own language, it becomes an English prompt. This downloads a translation model once (about 900 MB, NLLB-200, licence CC BY-NC 4.0: not for commercial use). Speaking needs Chrome or Edge.
-- Mix choices into many pictures: `a {red|blue} car {at dawn|at night}` makes one image for every combination
-- Seamless patterns, with a preview of the pattern repeated
-- Save the settings of an image as your own look
-- Keep adding work while images are being made, change the order or remove what waits
+### Create
 
-**It understands your words and uses the internet**
+<img src="docs/images/phone.jpg" alt="The Create page on a phone" width="150" align="right">
 
-- Write short, with mistakes, in Nepali, Hindi or any other language, also mixed. Before the new models draw, a small language model works out what you mean and writes the full description. Under the picture you see "This is what I understood". If something is wrong, correct the text and draw exactly that.
-- Characters, films, places, festivals, clothes and design styles are looked up on Wikipedia, so the picture shows what they look like. The page links the source.
-- "Examples": find openly licensed pictures ([Openverse](https://openverse.org)), or paste a link to a picture or a web page. Up to four of them guide the new picture. Searching for a real person by name is refused.
-- "Ideas": six ideas from what is popular today, or about your own topic
-- Only names, topics and the links you paste leave the computer, never your whole text or your pictures. The switches "Understand my words" and "Use the internet" turn it off. Why it was built this way: [decision record](docs/adr/0002-understand-words-before-drawing.md).
-- SDXL gets your words as you wrote them. Only text in another script is translated for it.
+On the left you make a new picture, in the middle you look at it, on the right you change it. On a phone you switch between the three.
 
-**Models that understand sentences**
+- **Your words**: write short, with mistakes, in Nepali, Hindi or any other language, also mixed. Under the picture you see "This is what I understood". If something is wrong, correct the text and draw exactly that.
+- **24 looks** with a sample picture each, and "Compare looks" to try several at once
+- **Surprise me** picks an idea and draws it, **Improve** writes your words out in full, **Save** keeps them for later
+- **Ideas** from what is popular today, and **Examples**: up to four free pictures from the internet that guide yours
+- **Many pictures from one line**: `a {red|blue} car {at dawn|at night}` makes one for every combination
+- **A queue**: keep adding work while pictures are being made
 
-Press "Drawn by" above Generate to choose the model. SDXL is still there with every look, tool and LoRA.
+The tools on the right work on the picture you see or on your own photo:
+
+| Group | Tools |
+| --- | --- |
+| Change | change it with words, make variations, new background, combine up to four pictures |
+| Repair | fix face and hands, edit part of it, erase something |
+| Make bigger | upscale, extend the edges |
+| Make a new one from it | use it as a reference or example, blend pictures, describe it in words |
+| Cut out | remove the background |
+
+You can also run one tool on many pictures, or draw a sketch and turn it into a picture. The controls of the original Fooocus are under Settings, "Expert settings".
+
+### Projects
+
+Save characters, places and things once, with a picture and a few words. Write `@Name` in your text and they stay alike from picture to picture. "Continue working" brings back where you stopped.
+
+### Make
+
+![The Make page with templates for thumbnails, posters, covers, logos and stickers](docs/images/make.jpg)
+
+- **Designs**: thumbnail, post, poster, book cover, banner, logo, sticker and more. The words stay editable.
+- **Product photos**: one photo of your product on many backgrounds
+- **Story and comic**: one scene per line becomes a comic page, picture book, storyboard or long strip, also as PDF
+- **Settings test**: the same words with different models, looks and quality in one grid
+
+### Photo editor and History
+
+The **photo editor** works without the AI models: crop, turn, straighten, light and colour, filters, frames, collages, and layers with text, logos, stickers and shapes. It saves as png, jpeg or webp.
+
+**History** keeps every picture with its settings: search, favourites, albums, notes, delete with undo, and download as ZIP.
+
+Press `?` for the keyboard shortcuts.
+
+## Models
+
+Press "Drawn by" above Generate to choose one.
 
 | Model | Good at | One picture on free Colab | Download |
 | --- | --- | --- | --- |
-| Z-Image Turbo | New pictures from whole sentences, words on signs and posters | about 25 seconds | 12 GB |
-| FLUX.2 klein 4B | Changing a photo by telling it, also only the part you paint over, putting pictures together, the characters and places of your projects | about 13 seconds | 4 GB more |
-| SDXL | Looks, LoRAs, your own models, upscaling, painting over parts, repairs, seamless patterns | about 30 seconds | as before |
+| Z-Image Turbo | new pictures from whole sentences, words on signs and posters | about 25 seconds | 12 GB |
+| FLUX.2 klein 4B | changing a photo by telling it, putting pictures together, the characters of your projects | about 13 seconds | 4 GB more |
+| SDXL | looks, LoRAs, your own models, upscaling, repairs, seamless patterns | about 30 seconds | about 7 GB |
 
-- "Change it with words": add a photo and write what should be different, like "make it evening" or "change the text on the sign to Open". There is also a line for it under every result.
-- "Combine pictures": up to four pictures in one. Use "Pictures to add" for the others, then write something like "put the hat from image 2 on the person in image 1"
-- What a model cannot do goes to the right one by itself. The graphics card has room for one of them at a time, so changing between them takes about a minute.
-- On Colab, leave `new_models` ticked. On your own computer they need a system Python with torch 2.5 or newer (only tested on Linux); start Fooocus with `--new-models`, or choose one on the page.
-- Both models are free to use, also for commercial work (Apache 2.0). They run in [ComfyUI](https://github.com/Comfy-Org/ComfyUI) (GPL-3.0), which is downloaded separately, runs as its own program and can only be reached from the same computer. Why it was built this way: [decision record](docs/adr/0001-second-engine-for-sentence-models.md).
+If a model cannot do something, the right one takes over. The graphics card has room for one at a time, so changing takes about a minute. Your own SDXL models and LoRAs can be added with a Civitai or Hugging Face link.
 
-**Projects**
+## On your own computer
 
-- Save characters, places and things once, with a picture and a few words. Write `@Name` in a prompt and the picture follows them, so they stay alike from picture to picture. A slider sets how closely.
-- "Carry on from the last picture" keeps the surroundings from picture to picture
-- "Continue working" brings back the prompt, look and settings you stopped with. Every image, note and story stays in its project.
+This version has been used with the real models only on Colab, on a T4 card with 16 GB. On Linux the installation and the pages were tested, but not with a graphics card. Windows and Mac are not tested, so Colab is the safe way.
 
-**Make**
+You need an Nvidia card, git and [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
-- Designs: YouTube thumbnail, Instagram post, posters, book cover, banner, logo, sticker and more. The words stay editable layers.
-- Product photos: one photo of your product on many backgrounds
-- Story and comic: one scene per line becomes a comic page, picture book, storyboard or long strip, also as PDF
-- Settings test: the same prompt with different models, looks, quality and strength in one labelled grid
-
-**Photo editor** (works without the AI models): drag to crop, turn, straighten, light and colour, filters, layers you can drag (texts, logos, stickers, shapes), frames, collages, and saving as png, jpeg or webp in the size you need
-
-**History**: search, favourites, albums, notes, select many images at once, reuse the settings of an old image, delete with undo, ZIP download and contact sheet
-
-Press `?` for the keyboard shortcuts and to turn on a message when your images are ready.
-
-On Colab, tick `save_to_drive` to keep your images in Google Drive. The original Fooocus controls are still there: open "Settings" on the right, then "Expert settings".
-
-Big photos are made smaller in the browser (2048 pixels on the longer side) before they travel, except in the photo editor, which works on the original.
-
-# Features
-
-Below is a quick list using Midjourney's examples:
-
-| Midjourney | Fooocus |
-| - | - |
-| High-quality text-to-image without needing much prompt engineering or parameter tuning. <br> (Unknown method) | High-quality text-to-image without needing much prompt engineering or parameter tuning. <br> (Fooocus has an offline GPT-2 based prompt processing engine and lots of sampling improvements so that results are always beautiful, no matter if your prompt is as short as “house in garden” or as long as 1000 words) |
-| V1 V2 V3 V4 | Input Image -> Upscale or Variation -> Vary (Subtle) / Vary (Strong)|
-| U1 U2 U3 U4 | Input Image -> Upscale or Variation -> Upscale (1.5x) / Upscale (2x) |
-| Inpaint / Up / Down / Left / Right (Pan) | Input Image -> Inpaint or Outpaint -> Inpaint / Up / Down / Left / Right <br> (Fooocus uses its own inpaint algorithm and inpaint models so that results are more satisfying than all other software that uses standard SDXL inpaint method/model) |
-| Image Prompt | Input Image -> Image Prompt <br> (Fooocus uses its own image prompt algorithm so that result quality and prompt understanding are more satisfying than all other software that uses standard SDXL methods like standard IP-Adapters or Revisions) |
-| --style | Advanced -> Style |
-| --stylize | Advanced -> Advanced -> Guidance |
-| --niji | [Multiple launchers: "run.bat", "run_anime.bat", and "run_realistic.bat".](https://github.com/lllyasviel/Fooocus/discussions/679) <br> Fooocus support SDXL models on Civitai <br> (You can google search “Civitai” if you do not know about it) |
-| --quality | Advanced -> Quality |
-| --repeat | Advanced -> Image Number |
-| Multi Prompts (::) | Just use multiple lines of prompts |
-| Prompt Weights | You can use " I am (happy:1.5)". <br> Fooocus uses A1111's reweighting algorithm so that results are better than ComfyUI if users directly copy prompts from Civitai. (Because if prompts are written in ComfyUI's reweighting, users are less likely to copy prompt texts as they prefer dragging files) <br> To use embedding, you can use "(embedding:file_name:1.1)" |
-| --no | Advanced -> Negative Prompt |
-| --ar | Advanced -> Aspect Ratios |
-| InsightFace | Input Image -> Image Prompt -> Advanced -> FaceSwap |
-| Describe | Input Image -> Describe |
-
-Below is a quick list using LeonardoAI's examples:
-
-| LeonardoAI | Fooocus |
-| - | - |
-| Prompt Magic | Advanced -> Style -> Fooocus V2 |
-| Advanced Sampler Parameters (like Contrast/Sharpness/etc) | Advanced -> Advanced -> Sampling Sharpness / etc |
-| User-friendly ControlNets | Input Image -> Image Prompt -> Advanced |
-
-Also, [click here to browse the advanced features.](https://github.com/lllyasviel/Fooocus/discussions/117)
-
-# Download
-
-### Windows
-
-You can directly download Fooocus with:
-
-**[>>> Click here to download <<<](https://github.com/lllyasviel/Fooocus/releases/download/v2.5.0/Fooocus_win64_2-5-0.7z)**
-
-After you download the file, please uncompress it and then run the "run.bat".
-
-![image](https://github.com/lllyasviel/Fooocus/assets/19834515/c49269c4-c274-4893-b368-047c401cc58c)
-
-The first time you launch the software, it will automatically download models:
-
-1. It will download [default models](#models) to the folder "Fooocus\models\checkpoints" given different presets. You can download them in advance if you do not want automatic download.
-2. Note that if you use inpaint, at the first time you inpaint an image, it will download [Fooocus's own inpaint control model from here](https://huggingface.co/lllyasviel/fooocus_inpaint/resolve/main/inpaint_v26.fooocus.patch) as the file "Fooocus\models\inpaint\inpaint_v26.fooocus.patch" (the size of this file is 1.28GB).
-
-After Fooocus 2.1.60, you will also have `run_anime.bat` and `run_realistic.bat`. They are different model presets (and require different models, but they will be automatically downloaded). [Check here for more details](https://github.com/lllyasviel/Fooocus/discussions/679).
-
-After Fooocus 2.3.0 you can also switch presets directly in the browser. Keep in mind to add these arguments if you want to change the default behavior:
-* Use `--disable-preset-selection` to disable preset selection in the browser.
-* Use `--always-download-new-model` to download missing models on preset switch. Default is fallback to `previous_default_models` defined in the corresponding preset, also see terminal output.
-
-![image](https://github.com/lllyasviel/Fooocus/assets/19834515/d386f817-4bd7-490c-ad89-c1e228c23447)
-
-If you already have these files, you can copy them to the above locations to speed up installation.
-
-Note that if you see **"MetadataIncompleteBuffer" or "PytorchStreamReader"**, then your model files are corrupted. Please download models again.
-
-Below is a test on a relatively low-end laptop with **16GB System RAM** and **6GB VRAM** (Nvidia 3060 laptop). The speed on this machine is about 1.35 seconds per iteration. Pretty impressive – nowadays laptops with 3060 are usually at very acceptable price.
-
-![image](https://github.com/lllyasviel/Fooocus/assets/19834515/938737a5-b105-4f19-b051-81356cb7c495)
-
-Besides, recently many other software report that Nvidia driver above 532 is sometimes 10x slower than Nvidia driver 531. If your generation time is very long, consider download [Nvidia Driver 531 Laptop](https://www.nvidia.com/download/driverResults.aspx/199991/en-us/) or [Nvidia Driver 531 Desktop](https://www.nvidia.com/download/driverResults.aspx/199990/en-us/).
-
-Note that the minimal requirement is **4GB Nvidia GPU memory (4GB VRAM)** and **8GB system memory (8GB RAM)**. This requires using Microsoft’s Virtual Swap technique, which is automatically enabled by your Windows installation in most cases, so you often do not need to do anything about it. However, if you are not sure, or if you manually turned it off (would anyone really do that?), or **if you see any "RuntimeError: CPUAllocator"**, you can enable it here:
-
-<details>
-<summary>Click here to see the image instructions. </summary>
-
-![image](https://github.com/lllyasviel/Fooocus/assets/19834515/2a06b130-fe9b-4504-94f1-2763be4476e9)
-
-**And make sure that you have at least 40GB free space on each drive if you still see "RuntimeError: CPUAllocator" !**
-
-</details>
-
-Please open an issue if you use similar devices but still cannot achieve acceptable performances.
-
-Note that the [minimal requirement](#minimal-requirement) for different platforms is different.
-
-See also the common problems and troubleshoots [here](troubleshoot.md).
-
-### Colab
-
-(Last tested - 2024 Aug 12 by [mashb1t](https://github.com/mashb1t))
-
-| Colab | Info
-| --- | --- |
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/romers352/Fooocus/blob/main/fooocus_colab.ipynb) | This fork
-
-In Colab, you can add `--preset anime` or `--preset realistic` to the end of the last line for Fooocus Anime/Realistic Edition.
-
-You can also change the preset in the UI. Please be aware that this may lead to timeouts after 60 seconds. If this is the case, please wait until the download has finished, change the preset to initial and back to the one you've selected or reload the page.
-
-Note that this Colab will disable refiner by default because Colab free's resources are relatively limited (and some "big" features like image prompt may cause free-tier Colab to disconnect). We make sure that basic text-to-image is always working on free-tier Colab.
-
-Using `--always-high-vram` shifts resource allocation from RAM to VRAM and achieves the overall best balance between performance, flexibility and stability on the default T4 instance. Please find more information [here](https://github.com/lllyasviel/Fooocus/pull/1710#issuecomment-1989185346).
-
-Thanks to [camenduru](https://github.com/camenduru) for the template!
-
-### Linux (Using Anaconda)
-
-If you want to use Anaconda/Miniconda, you can
-
-    git clone https://github.com/lllyasviel/Fooocus.git
-    cd Fooocus
-    conda env create -f environment.yaml
-    conda activate fooocus
-    pip install -r requirements_versions.txt
-
-Then download the models: download [default models](#models) to the folder "Fooocus\models\checkpoints". **Or let Fooocus automatically download the models** using the launcher:
-
-    conda activate fooocus
-    python entry_with_update.py
-
-Or, if you want to open a remote port, use
-
-    conda activate fooocus
-    python entry_with_update.py --listen
-
-Use `python entry_with_update.py --preset anime` or `python entry_with_update.py --preset realistic` for Fooocus Anime/Realistic Edition.
-
-### Linux (Using Python Venv)
-
-Your Linux needs to have **Python 3.10** installed, and let's say your Python can be called with the command **python3** with your venv system working; you can
-
-    git clone https://github.com/lllyasviel/Fooocus.git
-    cd Fooocus
-    python3 -m venv fooocus_env
-    source fooocus_env/bin/activate
-    pip install -r requirements_versions.txt
-
-See the above sections for model downloads. You can launch the software with:
-
-    source fooocus_env/bin/activate
-    python entry_with_update.py
-
-Or, if you want to open a remote port, use
-
-    source fooocus_env/bin/activate
-    python entry_with_update.py --listen
-
-Use `python entry_with_update.py --preset anime` or `python entry_with_update.py --preset realistic` for Fooocus Anime/Realistic Edition.
-
-### Linux (Using native system Python)
-
-If you know what you are doing, and your Linux already has **Python 3.10** installed, and your Python can be called with the command **python3** (and Pip with **pip3**), you can
-
-    git clone https://github.com/lllyasviel/Fooocus.git
-    cd Fooocus
-    pip3 install -r requirements_versions.txt
-
-See the above sections for model downloads. You can launch the software with:
-
-    python3 entry_with_update.py
-
-Or, if you want to open a remote port, use
-
-    python3 entry_with_update.py --listen
-
-Use `python entry_with_update.py --preset anime` or `python entry_with_update.py --preset realistic` for Fooocus Anime/Realistic Edition.
-
-### Linux (AMD GPUs)
-
-Note that the [minimal requirement](#minimal-requirement) for different platforms is different.
-
-Same with the above instructions. You need to change torch to the AMD version
-
-    pip uninstall torch torchvision torchaudio torchtext functorch xformers 
-    pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm5.6
-
-AMD is not intensively tested, however. The AMD support is in beta.
-
-Use `python entry_with_update.py --preset anime` or `python entry_with_update.py --preset realistic` for Fooocus Anime/Realistic Edition.
-
-### Windows (AMD GPUs)
-
-Note that the [minimal requirement](#minimal-requirement) for different platforms is different.
-
-Same with Windows. Download the software and edit the content of `run.bat` as:
-
-    .\python_embeded\python.exe -m pip uninstall torch torchvision torchaudio torchtext functorch xformers -y
-    .\python_embeded\python.exe -m pip install torch-directml
-    .\python_embeded\python.exe -s Fooocus\entry_with_update.py --directml
-    pause
-
-Then run the `run.bat`.
-
-AMD is not intensively tested, however. The AMD support is in beta.
-
-For AMD, use `.\python_embeded\python.exe Fooocus\entry_with_update.py --directml --preset anime` or `.\python_embeded\python.exe Fooocus\entry_with_update.py --directml --preset realistic` for Fooocus Anime/Realistic Edition.
-
-### Mac
-
-Note that the [minimal requirement](#minimal-requirement) for different platforms is different.
-
-Mac is not intensively tested. Below is an unofficial guideline for using Mac. You can discuss problems [here](https://github.com/lllyasviel/Fooocus/pull/129).
-
-You can install Fooocus on Apple Mac silicon (M1 or M2) with macOS 'Catalina' or a newer version. Fooocus runs on Apple silicon computers via [PyTorch](https://pytorch.org/get-started/locally/) MPS device acceleration. Mac Silicon computers don't come with a dedicated graphics card, resulting in significantly longer image processing times compared to computers with dedicated graphics cards.
-
-1. Install the conda package manager and pytorch nightly. Read the [Accelerated PyTorch training on Mac](https://developer.apple.com/metal/pytorch/) Apple Developer guide for instructions. Make sure pytorch recognizes your MPS device.
-1. Open the macOS Terminal app and clone this repository with `git clone https://github.com/lllyasviel/Fooocus.git`.
-1. Change to the new Fooocus directory, `cd Fooocus`.
-1. Create a new conda environment, `conda env create -f environment.yaml`.
-1. Activate your new conda environment, `conda activate fooocus`.
-1. Install the packages required by Fooocus, `pip install -r requirements_versions.txt`.
-1. Launch Fooocus by running `python entry_with_update.py`. (Some Mac M2 users may need `python entry_with_update.py --disable-offload-from-vram` to speed up model loading/unloading.) The first time you run Fooocus, it will automatically download the Stable Diffusion SDXL models and will take a significant amount of time, depending on your internet connection.
-
-Use `python entry_with_update.py --preset anime` or `python entry_with_update.py --preset realistic` for Fooocus Anime/Realistic Edition.
-
-### Docker
-
-See [docker.md](docker.md)
-
-### Download Previous Version
-
-See the guidelines [here](https://github.com/lllyasviel/Fooocus/discussions/1405).
-
-## Minimal Requirement
-
-Below is the minimal requirement for running Fooocus locally. If your device capability is lower than this spec, you may not be able to use Fooocus locally. (Please let us know, in any case, if your device capability is lower but Fooocus still works.)
-
-| Operating System  | GPU                          | Minimal GPU Memory           | Minimal System Memory     | [System Swap](troubleshoot.md) | Note                                                                       |
-|-------------------|------------------------------|------------------------------|---------------------------|--------------------------------|----------------------------------------------------------------------------|
-| Windows/Linux     | Nvidia RTX 4XXX              | 4GB                          | 8GB                       | Required                       | fastest                                                                    |
-| Windows/Linux     | Nvidia RTX 3XXX              | 4GB                          | 8GB                       | Required                       | usually faster than RTX 2XXX                                               |
-| Windows/Linux     | Nvidia RTX 2XXX              | 4GB                          | 8GB                       | Required                       | usually faster than GTX 1XXX                                               |
-| Windows/Linux     | Nvidia GTX 1XXX              | 8GB (&ast; 6GB uncertain)    | 8GB                       | Required                       | only marginally faster than CPU                                            |
-| Windows/Linux     | Nvidia GTX 9XX               | 8GB                          | 8GB                       | Required                       | faster or slower than CPU                                                  |
-| Windows/Linux     | Nvidia GTX < 9XX             | Not supported                | /                         | /                              | /                                                                          |
-| Windows           | AMD GPU                      | 8GB    (updated 2023 Dec 30) | 8GB                       | Required                       | via DirectML (&ast; ROCm is on hold), about 3x slower than Nvidia RTX 3XXX |
-| Linux             | AMD GPU                      | 8GB                          | 8GB                       | Required                       | via ROCm, about 1.5x slower than Nvidia RTX 3XXX                           |
-| Mac               | M1/M2 MPS                    | Shared                       | Shared                    | Shared                         | about 9x slower than Nvidia RTX 3XXX                                       |
-| Windows/Linux/Mac | only use CPU                 | 0GB                          | 32GB                      | Required                       | about 17x slower than Nvidia RTX 3XXX                                      |
-
-&ast; AMD GPU ROCm (on hold): The AMD is still working on supporting ROCm on Windows.
-
-&ast; Nvidia GTX 1XXX 6GB uncertain: Some people report 6GB success on GTX 10XX, but some other people report failure cases.
-
-*Note that Fooocus is only for extremely high quality image generating. We will not support smaller models to reduce the requirement and sacrifice result quality.*
-
-## Troubleshoot
-
-See the common problems [here](troubleshoot.md).
-
-## Default Models
-<a name="models"></a>
-
-Given different goals, the default models and configs of Fooocus are different:
-
-| Task      | Windows | Linux args | Main Model                  | Refiner | Config                                                                         |
-|-----------| --- | --- |-----------------------------| --- |--------------------------------------------------------------------------------|
-| General   | run.bat |  | juggernautXL_v8Rundiffusion | not used | [here](https://github.com/lllyasviel/Fooocus/blob/main/presets/default.json)   |
-| Realistic | run_realistic.bat | --preset realistic | realisticStockPhoto_v20     | not used | [here](https://github.com/lllyasviel/Fooocus/blob/main/presets/realistic.json) |
-| Anime     | run_anime.bat | --preset anime | animaPencilXL_v500          | not used | [here](https://github.com/lllyasviel/Fooocus/blob/main/presets/anime.json)     |
-
-Note that the download is **automatic** - you do not need to do anything if the internet connection is okay. However, you can download them manually if you (or move them from somewhere else) have your own preparation.
-
-## UI Access and Authentication
-In addition to running on localhost, Fooocus can also expose its UI in two ways: 
-* Local UI listener: use `--listen` (specify port e.g. with `--port 8888`). 
-* API access: use `--share` (registers an endpoint at `.gradio.live`).
-
-In both ways the access is unauthenticated by default. You can add basic authentication by creating a file called `auth.json` in the main directory, which contains a list of JSON objects with the keys `user` and `pass` (see example in [auth-example.json](./auth-example.json)).
-
-## List of "Hidden" Tricks
-<a name="tech_list"></a>
-
-<details>
-<summary>Click to see a list of tricks. Those are based on SDXL and are not very up-to-date with latest models.</summary>
-
-1. GPT2-based [prompt expansion as a dynamic style "Fooocus V2".](https://github.com/lllyasviel/Fooocus/discussions/117#raw) (similar to Midjourney's hidden pre-processing and "raw" mode, or the LeonardoAI's Prompt Magic).
-2. Native refiner swap inside one single k-sampler. The advantage is that the refiner model can now reuse the base model's momentum (or ODE's history parameters) collected from k-sampling to achieve more coherent sampling. In Automatic1111's high-res fix and ComfyUI's node system, the base model and refiner use two independent k-samplers, which means the momentum is largely wasted, and the sampling continuity is broken. Fooocus uses its own advanced k-diffusion sampling that ensures seamless, native, and continuous swap in a refiner setup. (Update Aug 13: Actually, I discussed this with Automatic1111 several days ago, and it seems that the “native refiner swap inside one single k-sampler” is [merged]( https://github.com/AUTOMATIC1111/stable-diffusion-webui/pull/12371) into the dev branch of webui. Great!)
-3. Negative ADM guidance. Because the highest resolution level of XL Base does not have cross attentions, the positive and negative signals for XL's highest resolution level cannot receive enough contrasts during the CFG sampling, causing the results to look a bit plastic or overly smooth in certain cases. Fortunately, since the XL's highest resolution level is still conditioned on image aspect ratios (ADM), we can modify the adm on the positive/negative side to compensate for the lack of CFG contrast in the highest resolution level. (Update Aug 16, the IOS App [Draw Things](https://apps.apple.com/us/app/draw-things-ai-generation/id6444050820) will support Negative ADM Guidance. Great!)
-4. We implemented a carefully tuned variation of Section 5.1 of ["Improving Sample Quality of Diffusion Models Using Self-Attention Guidance"](https://arxiv.org/pdf/2210.00939.pdf). The weight is set to very low, but this is Fooocus's final guarantee to make sure that the XL will never yield an overly smooth or plastic appearance (examples [here](https://github.com/lllyasviel/Fooocus/discussions/117#sharpness)). This can almost eliminate all cases for which XL still occasionally produces overly smooth results, even with negative ADM guidance. (Update 2023 Aug 18, the Gaussian kernel of SAG is changed to an anisotropic kernel for better structure preservation and fewer artifacts.)
-5. We modified the style templates a bit and added the "cinematic-default".
-6. We tested the "sd_xl_offset_example-lora_1.0.safetensors" and it seems that when the lora weight is below 0.5, the results are always better than XL without lora.
-7. The parameters of samplers are carefully tuned.
-8. Because XL uses positional encoding for generation resolution, images generated by several fixed resolutions look a bit better than those from arbitrary resolutions (because the positional encoding is not very good at handling int numbers that are unseen during training). This suggests that the resolutions in UI may be hard coded for best results.
-9. Separated prompts for two different text encoders seem unnecessary. Separated prompts for the base model and refiner may work, but the effects are random, and we refrain from implementing this.
-10. The DPM family seems well-suited for XL since XL sometimes generates overly smooth texture, but the DPM family sometimes generates overly dense detail in texture. Their joint effect looks neutral and appealing to human perception.
-11. A carefully designed system for balancing multiple styles as well as prompt expansion.
-12. Using automatic1111's method to normalize prompt emphasizing. This significantly improves results when users directly copy prompts from civitai.
-13. The joint swap system of the refiner now also supports img2img and upscale in a seamless way.
-14. CFG Scale and TSNR correction (tuned for SDXL) when CFG is bigger than 10.
-</details>
-
-## Customization
-
-After the first time you run Fooocus, a config file will be generated at `Fooocus\config.txt`. This file can be edited to change the model path or default parameters.
-
-For example, an edited `Fooocus\config.txt` (this file will be generated after the first launch) may look like this:
-
-```json
-{
-    "path_checkpoints": "D:\\Fooocus\\models\\checkpoints",
-    "path_loras": "D:\\Fooocus\\models\\loras",
-    "path_embeddings": "D:\\Fooocus\\models\\embeddings",
-    "path_vae_approx": "D:\\Fooocus\\models\\vae_approx",
-    "path_upscale_models": "D:\\Fooocus\\models\\upscale_models",
-    "path_inpaint": "D:\\Fooocus\\models\\inpaint",
-    "path_controlnet": "D:\\Fooocus\\models\\controlnet",
-    "path_clip_vision": "D:\\Fooocus\\models\\clip_vision",
-    "path_fooocus_expansion": "D:\\Fooocus\\models\\prompt_expansion\\fooocus_expansion",
-    "path_outputs": "D:\\Fooocus\\outputs",
-    "default_model": "realisticStockPhoto_v10.safetensors",
-    "default_refiner": "",
-    "default_loras": [["lora_filename_1.safetensors", 0.5], ["lora_filename_2.safetensors", 0.5]],
-    "default_cfg_scale": 3.0,
-    "default_sampler": "dpmpp_2m",
-    "default_scheduler": "karras",
-    "default_negative_prompt": "low quality",
-    "default_positive_prompt": "",
-    "default_styles": [
-        "Fooocus V2",
-        "Fooocus Photograph",
-        "Fooocus Negative"
-    ]
-}
+```sh
+git clone https://github.com/romers352/Fooocus.git
+cd Fooocus
+uv venv --python 3.10 --seed --exclude-newer 2024-08-12 fooocus_env
+uv pip install -p fooocus_env --exclude-newer 2024-08-12 \
+    -r requirements_docker.txt -r requirements_versions.txt
+fooocus_env/bin/python entry_with_update.py
 ```
 
-Many other keys, formats, and examples are in `Fooocus\config_modification_tutorial.txt` (this file will be generated after the first launch).
+The page opens at `http://127.0.0.1:7865`. The first start downloads the SDXL model. The app updates itself from this repository at every start.
 
-Consider twice before you really change the config. If you find yourself breaking things, just delete `Fooocus\config.txt`. Fooocus will go back to default.
+- **New models**: add `--new-models`, or choose one on the page. They also need a second Python with torch 2.5 or newer. The app looks for `python3`, or for the one in the variable `FOOOCUS_ENGINE_PYTHON`.
+- **Docker** (not tested with this version): use `docker compose up --build`. Without `--build` you may get the image of the original Fooocus. More in [docker.md](docker.md).
+- **All start options, settings and prompt tricks**: [documentation of the original Fooocus](docs/fooocus.md)
+- **Something does not work**: [troubleshooting](troubleshoot.md)
 
-A safer way is just to try "run_anime.bat" or "run_realistic.bat" - they should already be good enough for different tasks.
+## What goes to the internet
 
-~Note that `user_path_config.txt` is deprecated and will be removed soon.~ (Edit: it is already removed.)
+Your words and pictures are worked on by the computer that runs the app: your own, or your Colab session.
 
-### All CMD Flags
+- With "Use the internet" on, names and topics go to Wikipedia and [Openverse](https://openverse.org), and links you paste are opened. Your whole text and your pictures are not sent. Both switches under your words can be turned off.
+- Models come from Hugging Face, GitHub and Civitai, fonts from Google Fonts.
+- With `--share`, which Colab uses, the page travels through the servers of Gradio.
+- "Speak or translate" uses the speech recognition of Chrome or Edge when you speak, which may send your voice to its maker.
 
-```
-entry_with_update.py  [-h] [--listen [IP]] [--port PORT]
-                      [--disable-header-check [ORIGIN]]
-                      [--web-upload-size WEB_UPLOAD_SIZE]
-                      [--hf-mirror HF_MIRROR]
-                      [--external-working-path PATH [PATH ...]]
-                      [--output-path OUTPUT_PATH]
-                      [--temp-path TEMP_PATH] [--cache-path CACHE_PATH]
-                      [--in-browser] [--disable-in-browser]
-                      [--gpu-device-id DEVICE_ID]
-                      [--async-cuda-allocation | --disable-async-cuda-allocation]
-                      [--disable-attention-upcast]
-                      [--all-in-fp32 | --all-in-fp16]
-                      [--unet-in-bf16 | --unet-in-fp16 | --unet-in-fp8-e4m3fn | --unet-in-fp8-e5m2]
-                      [--vae-in-fp16 | --vae-in-fp32 | --vae-in-bf16]
-                      [--vae-in-cpu]
-                      [--clip-in-fp8-e4m3fn | --clip-in-fp8-e5m2 | --clip-in-fp16 | --clip-in-fp32]
-                      [--directml [DIRECTML_DEVICE]]
-                      [--disable-ipex-hijack]
-                      [--preview-option [none,auto,fast,taesd]]
-                      [--attention-split | --attention-quad | --attention-pytorch]
-                      [--disable-xformers]
-                      [--always-gpu | --always-high-vram | --always-normal-vram | --always-low-vram | --always-no-vram | --always-cpu [CPU_NUM_THREADS]]
-                      [--always-offload-from-vram]
-                      [--pytorch-deterministic] [--disable-server-log]
-                      [--debug-mode] [--is-windows-embedded-python]
-                      [--disable-server-info] [--multi-user] [--share]
-                      [--preset PRESET] [--disable-preset-selection]
-                      [--language LANGUAGE]
-                      [--disable-offload-from-vram] [--theme THEME]
-                      [--disable-image-log] [--disable-analytics]
-                      [--disable-metadata] [--disable-preset-download]
-                      [--disable-enhance-output-sorting]
-                      [--enable-auto-describe-image]
-                      [--always-download-new-model]
-                      [--rebuild-hash-cache [CPU_NUM_THREADS]]
-                      [--new-models]
-```
+## Good to know
 
-## Inline Prompt Features
+- Photos over 2048 pixels are made smaller before they are sent, so upscaling starts from the smaller copy. The photo editor keeps the original.
+- The small text reader sometimes misreads Nepali words for colours and clothes. Correct the text under the picture and draw again.
+- Examples cannot be searched by the name of a real person.
 
-### Wildcards
+## For developers
 
-Example prompt: `__color__ flower`
+Run the tests with `fooocus_env/bin/python -m unittest`. Two of them need an Nvidia card.
 
-Processed for positive and negative prompt.
+Why it was built this way:
 
-Selects a random wildcard from a predefined list of options, in this case the `wildcards/color.txt` file. 
-The wildcard will be replaced with a random color (randomness based on seed). 
-You can also disable randomness and process a wildcard file from top to bottom by enabling the checkbox `Read wildcards in order` in Developer Debug Mode.
+- [A second engine for the new models](docs/adr/0001-second-engine-for-sentence-models.md)
+- [Understand the words before drawing](docs/adr/0002-understand-words-before-drawing.md)
+- [One group of tools and light pages](docs/adr/0003-one-group-of-tools-and-light-pages.md)
 
-Wildcards can be nested and combined, and multiple wildcards can be used in the same prompt (example see `wildcards/color_flower.txt`).
+## License
 
-### Array Processing
+[GPL-3.0](LICENSE), the same as the original Fooocus. You may use, change and share it, also commercially. If you share it, share the source code under the same license and keep the notices. There is no warranty.
 
-Example prompt: `[[red, green, blue]] flower`
+- Original: Copyright (C) the [Fooocus authors](https://github.com/lllyasviel/Fooocus/graphs/contributors)
+- Changes since December 2026: Copyright (C) 2026 romers352. The [history](https://github.com/romers352/Fooocus/commits/main) lists each one.
 
-Processed only for positive prompt.
-
-Processes the array from left to right, generating a separate image for each element in the array. In this case 3 images would be generated, one for each color.
-Increase the image number to 3 to generate all 3 variants.
-
-Arrays can not be nested, but multiple arrays can be used in the same prompt.
-Does support inline LoRAs as array elements!
-
-### Inline LoRAs
-
-Example prompt: `flower <lora:sunflowers:1.2>`
-
-Processed only for positive prompt.
-
-Applies a LoRA to the prompt. The LoRA file must be located in the `models/loras` directory.
-
-## Advanced Features
-
-[Click here to browse the advanced features.](https://github.com/lllyasviel/Fooocus/discussions/117)
-
-## Forks
-
-Below are some Forks to Fooocus:
-
-| Fooocus' forks |
-| - |
-| [fenneishi/Fooocus-Control](https://github.com/fenneishi/Fooocus-Control) </br>[runew0lf/RuinedFooocus](https://github.com/runew0lf/RuinedFooocus) </br> [MoonRide303/Fooocus-MRE](https://github.com/MoonRide303/Fooocus-MRE) </br> [mashb1t/Fooocus](https://github.com/mashb1t/Fooocus) </br> and so on ... |
+**The models have their own licenses.** Z-Image Turbo and FLUX.2 klein are Apache 2.0, also for commercial work. The translation model behind the button "Speak or translate" is **not for commercial use**. Everything else is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Thanks
 
-Many thanks to [twri](https://github.com/twri) and [3Diva](https://github.com/3Diva) and [Marc K3nt3L](https://github.com/K3nt3L) for creating additional SDXL styles available in Fooocus. 
-
-The project starts from a mixture of [Stable Diffusion WebUI](https://github.com/AUTOMATIC1111/stable-diffusion-webui) and [ComfyUI](https://github.com/comfyanonymous/ComfyUI) codebases.
-
-Also, thanks [daswer123](https://github.com/daswer123) for contributing the Canvas Zoom!
-
-## Update Log
-
-The log is [here](update_log.md).
-
-## Localization/Translation/I18N
-
-You can put json files in the `language` folder to translate the user interface.
-
-For example, below is the content of `Fooocus/language/example.json`:
-
-```json
-{
-  "Generate": "生成",
-  "Input Image": "入力画像",
-  "Advanced": "고급",
-  "SAI 3D Model": "SAI 3D Modèle"
-}
-```
-
-If you add `--language example` arg, Fooocus will read `Fooocus/language/example.json` to translate the UI.
-
-For example, you can edit the ending line of Windows `run.bat` as
-
-    .\python_embeded\python.exe -s Fooocus\entry_with_update.py --language example
-
-Or `run_anime.bat` as
-
-    .\python_embeded\python.exe -s Fooocus\entry_with_update.py --language example --preset anime
-
-Or `run_realistic.bat` as
-
-    .\python_embeded\python.exe -s Fooocus\entry_with_update.py --language example --preset realistic
-
-For practical translation, you may create your own file like `Fooocus/language/jp.json` or `Fooocus/language/cn.json` and then use flag `--language jp` or `--language cn`. Apparently, these files do not exist now. **We need your help to create these files!**
-
-Note that if no `--language` is given and at the same time `Fooocus/language/default.json` exists, Fooocus will always load `Fooocus/language/default.json` for translation. By default, the file `Fooocus/language/default.json` does not exist.
+To [lllyasviel](https://github.com/lllyasviel), [mashb1t](https://github.com/mashb1t) and everyone who built Fooocus, to [ComfyUI](https://github.com/Comfy-Org/ComfyUI) and [Stable Diffusion WebUI](https://github.com/AUTOMATIC1111/stable-diffusion-webui), from which it started, to the makers of the models, and to [camenduru](https://github.com/camenduru) for the first Colab notebook.
